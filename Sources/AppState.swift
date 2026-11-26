@@ -1356,6 +1356,10 @@ final class AppState: ObservableObject, @unchecked Sendable {
                     preserveExactWording: self.preserveExactWording
                 )
                 finalTranscript = result.finalTranscript
+                let retryInsertionTranscript = Self.insertionText(
+                    for: finalTranscript.trimmingCharacters(in: .whitespacesAndNewlines),
+                    outcome: result.outcome
+                )
                 processingStatus = Self.statusMessage(
                     for: result.outcome,
                     parsedTranscript: parsedTranscript,
@@ -1390,7 +1394,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                     do {
                         try pipelineHistoryStore.update(updatedItem)
                         pipelineHistory = pipelineHistoryStore.loadAllHistory()
-                        let trimmedRetryTranscript = finalTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let trimmedRetryTranscript = retryInsertionTranscript
                         if !trimmedRetryTranscript.isEmpty {
                             lastTranscript = trimmedRetryTranscript
                             NSPasteboard.general.clearContents()
@@ -2658,6 +2662,19 @@ final class AppState: ObservableObject, @unchecked Sendable {
         sound?.play()
     }
 
+    /// Expands Voice Macro placeholders such as `{{clipboard}}` for the text
+    /// about to be inserted. Must run before FreeFlow writes the transcript to
+    /// the pasteboard, so the user's clipboard is still in place.
+    private static func insertionText(
+        for finalTranscript: String,
+        outcome: TranscriptProcessingOutcome
+    ) -> String {
+        guard case .voiceMacro = outcome else { return finalTranscript }
+        return VoiceMacroTemplate.expand(finalTranscript) {
+            NSPasteboard.general.string(forType: .string)
+        }.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     private func findMatchingMacro(for transcript: String) -> VoiceMacro? {
         let normalizedTranscript = normalize(transcript)
         guard !normalizedTranscript.isEmpty else { return nil }
@@ -2995,9 +3012,14 @@ final class AppState: ObservableObject, @unchecked Sendable {
                             intent: sessionIntent,
                             audioFileName: savedAudioFile?.fileName
                         )
+                        // History keeps the macro text; placeholders expand only for insertion.
+                        let insertionTranscript = Self.insertionText(
+                            for: trimmedFinalTranscript,
+                            outcome: result.outcome
+                        )
                         self.transcriptionTask = nil
                         self.transcribingAudioFileName = nil
-                        self.lastTranscript = trimmedFinalTranscript
+                        self.lastTranscript = insertionTranscript
                         self.isTranscribing = false
                         self.endCriticalDictationActivity()
                         self.debugStatusMessage = "Done"
@@ -3014,7 +3036,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                             shouldPersistRawDictationFallback = false
                         }
 
-                        if trimmedFinalTranscript.isEmpty {
+                        if insertionTranscript.isEmpty {
                             self.statusText = shouldPressEnterAfterPaste ? enterOnlyStatusText : "Nothing to transcribe"
                             self.clearPendingOverlayDismissToken()
                             if !self.showPostTranscriptionUpdateReminderIfNeeded() {
@@ -3045,7 +3067,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                             }
 
                             self.insertTranscriptWhenShortcutReleased(
-                                trimmedFinalTranscript, target: textInsertionTarget,
+                                insertionTranscript, target: textInsertionTarget,
                                 shouldPressEnter: shouldPressEnterAfterPaste,
                                 useOriginalField: useOriginalFieldInsertion
                             )
