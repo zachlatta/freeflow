@@ -7,6 +7,25 @@ enum VoiceMacroTemplateTests {
         testEveryPlaceholderIsReplacedCaseInsensitively()
         testMissingClipboardTextExpandsToEmpty()
         testClipboardTextIsInsertedLiterally()
+        testInsertionPreservesClipboardWhitespace()
+        testInsertionOfClipboardOnlyMacroWithNoTextIsEmpty()
+    }
+
+    private static func testInsertionPreservesClipboardWhitespace() {
+        TestSupport.expectEqual(
+            VoiceMacroTemplate.expandForInsertion("{{clipboard}}") { "    indented();\n" },
+            "    indented();\n"
+        )
+        TestSupport.expectEqual(
+            VoiceMacroTemplate.expandForInsertion("Synthetic static text") { "unused" },
+            "Synthetic static text"
+        )
+    }
+
+    private static func testInsertionOfClipboardOnlyMacroWithNoTextIsEmpty() {
+        TestSupport.expectEqual(VoiceMacroTemplate.expandForInsertion("{{clipboard}}") { nil }, "")
+        TestSupport.expectEqual(VoiceMacroTemplate.expandForInsertion("{{clipboard}}") { "" }, "")
+        TestSupport.expectEqual(VoiceMacroTemplate.expandForInsertion(" {{clipboard}} ") { " \n\t" }, "")
     }
 
     private static func testPayloadWithoutPlaceholderIsUnchangedAndClipboardIsNotRead() {

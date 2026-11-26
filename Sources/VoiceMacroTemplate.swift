@@ -23,4 +23,12 @@ enum VoiceMacroTemplate {
             options: .caseInsensitive
         )
     }
+
+    /// Expands the macro for insertion. Clipboard text keeps its own leading
+    /// and trailing whitespace (indented code, trailing newlines). A result that
+    /// is only whitespace is returned as "", so the caller inserts nothing.
+    static func expandForInsertion(_ payload: String, clipboardText: () -> String?) -> String {
+        let expanded = expand(payload, clipboardText: clipboardText)
+        return expanded.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : expanded
+    }
 }
