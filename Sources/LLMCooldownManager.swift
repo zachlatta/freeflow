@@ -20,6 +20,11 @@ actor LLMCooldownManager {
     /// `dailyLimitThreshold` so it stays in memory and lets the next call re-probe soon.
     private static let defaultReprobeCooldownSeconds: TimeInterval = 60
 
+    /// Upper bound for any parsed rate-limit duration. Provider quotas reset within a day, so a
+    /// larger header value is malformed or hostile; without this cap it would persist a cooldown
+    /// that never expires and overflow `Int` when formatted for display.
+    nonisolated static let maximumCooldownSeconds: TimeInterval = 24 * 3600
+
     /// In-memory store for short-lived minute-level cooldowns.
     private var cooldowns: [String: Date] = [:]
 
@@ -144,7 +149,9 @@ actor LLMCooldownManager {
         guard !trimmed.isEmpty else { return nil }
         // A bare number is plain seconds — covers the `retry-after` integer form ("2").
         // Reject NaN/infinite/negative (Double() also accepts "nan"/"inf"/"-3"/"0x10").
-        if let seconds = Double(trimmed) { return (seconds.isFinite && seconds >= 0) ? seconds : nil }
+        if let seconds = Double(trimmed) {
+            return (seconds.isFinite && seconds >= 0) ? min(seconds, maximumCooldownSeconds) : nil
+        }
         // Otherwise accumulate <number><unit> segments left to right (h, m, s, ms).
         var total: TimeInterval = 0
         var numberBuffer = ""
@@ -181,6 +188,6 @@ actor LLMCooldownManager {
         // Reject a trailing number with no unit (e.g. "1h30") and unit-less input.
         guard numberBuffer.isEmpty, matchedAnyUnit else { return nil }
         // Reject a non-finite/negative accumulated total for the same safety reason.
-        return (total.isFinite && total >= 0) ? total : nil
+        return (total.isFinite && total >= 0) ? min(total, maximumCooldownSeconds) : nil
     }
 }

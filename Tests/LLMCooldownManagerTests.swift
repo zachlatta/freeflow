@@ -5,7 +5,36 @@ enum LLMCooldownManagerTests {
         testDailyQuotaTakesPriority()
         testRetryAndTokenDurations()
         testMalformedDurationsUseSafeFallback()
+        testOversizedDurationsAreClamped()
+        testRateLimitedDescriptionDoesNotTrap()
         testPersistenceKeyIsStable()
+    }
+
+    private static func testOversizedDurationsAreClamped() {
+        let maximum = LLMCooldownManager.maximumCooldownSeconds
+        for oversized in ["1e300", "99999999999999999999", "99999999999999999999h", "9999999h"] {
+            TestSupport.expectApproximatelyEqual(cooldown(headers: ["retry-after": oversized]).seconds, maximum)
+        }
+        let daily = cooldown(headers: [
+            "x-ratelimit-remaining-requests": "0",
+            "x-ratelimit-reset-requests": "1e300"
+        ])
+        TestSupport.expectApproximatelyEqual(daily.seconds, maximum)
+        TestSupport.expectEqual(daily.isDaily, true)
+        // Values at or below the cap are unchanged.
+        TestSupport.expectApproximatelyEqual(cooldown(headers: ["retry-after": "86400"]).seconds, 86400)
+    }
+
+    private static func testRateLimitedDescriptionDoesNotTrap() {
+        for retryAfter in [1e300, Double(Int.max), .infinity, .nan, -5] {
+            let description = PostProcessingError.rateLimited(model: "synthetic-model", retryAfter: retryAfter)
+                .errorDescription ?? ""
+            TestSupport.expectEqual(description.hasPrefix("Model synthetic-model rate-limited"), true)
+        }
+        TestSupport.expectEqual(
+            PostProcessingError.rateLimited(model: "synthetic-model", retryAfter: 7.66).errorDescription,
+            "Model synthetic-model rate-limited — retry in 7s"
+        )
     }
 
     private static func testDailyQuotaTakesPriority() {
