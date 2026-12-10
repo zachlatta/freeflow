@@ -1390,7 +1390,11 @@ final class AppState: ObservableObject, @unchecked Sendable {
                     do {
                         try pipelineHistoryStore.update(updatedItem)
                         pipelineHistory = pipelineHistoryStore.loadAllHistory()
-                        let trimmedRetryTranscript = finalTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+                        // Read the clipboard on the main actor, before it is overwritten below.
+                        let trimmedRetryTranscript = Self.insertionText(
+                            for: finalTranscript.trimmingCharacters(in: .whitespacesAndNewlines),
+                            outcome: result.outcome
+                        )
                         if !trimmedRetryTranscript.isEmpty {
                             lastTranscript = trimmedRetryTranscript
                             NSPasteboard.general.clearContents()
@@ -2658,6 +2662,19 @@ final class AppState: ObservableObject, @unchecked Sendable {
         sound?.play()
     }
 
+    /// Expands Voice Macro placeholders such as `{{clipboard}}` for the text
+    /// about to be inserted. Must run before FreeFlow writes the transcript to
+    /// the pasteboard, so the user's clipboard is still in place.
+    private static func insertionText(
+        for finalTranscript: String,
+        outcome: TranscriptProcessingOutcome
+    ) -> String {
+        guard case .voiceMacro = outcome else { return finalTranscript }
+        return VoiceMacroTemplate.expandForInsertion(finalTranscript) {
+            NSPasteboard.general.string(forType: .string)
+        }
+    }
+
     private func findMatchingMacro(for transcript: String) -> VoiceMacro? {
         let normalizedTranscript = normalize(transcript)
         guard !normalizedTranscript.isEmpty else { return nil }
@@ -2995,15 +3012,29 @@ final class AppState: ObservableObject, @unchecked Sendable {
                             intent: sessionIntent,
                             audioFileName: savedAudioFile?.fileName
                         )
+                        // History keeps the macro text; placeholders expand only for insertion.
+                        let insertionTranscript = Self.insertionText(
+                            for: trimmedFinalTranscript,
+                            outcome: result.outcome
+                        )
+                        // A macro whose placeholders expanded to nothing (e.g. an
+                        // empty or non-text clipboard) inserts nothing and must not
+                        // press Enter on whatever is already in the field.
+                        let isVoiceMacro: Bool
+                        if case .voiceMacro = result.outcome { isVoiceMacro = true } else { isVoiceMacro = false }
+                        let macroHadNothingToInsert = isVoiceMacro && insertionTranscript.isEmpty
                         self.transcriptionTask = nil
                         self.transcribingAudioFileName = nil
-                        self.lastTranscript = trimmedFinalTranscript
+                        if !macroHadNothingToInsert {
+                            self.lastTranscript = insertionTranscript
+                        }
                         self.isTranscribing = false
                         self.endCriticalDictationActivity()
                         self.debugStatusMessage = "Done"
                         let completionStatusText = self.preserveClipboard ? "Pasted at cursor!" : "Copied to clipboard!"
                         let enterOnlyStatusText = "Pressed Enter"
-                        let shouldPressEnterAfterPaste = parsedTranscript.shouldPressEnterAfterPaste
+                        let emptyMacroStatusText = "Clipboard has no text"
+                        let shouldPressEnterAfterPaste = parsedTranscript.shouldPressEnterAfterPaste && !macroHadNothingToInsert
 
                         let shouldPersistRawDictationFallback: Bool
                         switch result.outcome {
@@ -3014,8 +3045,10 @@ final class AppState: ObservableObject, @unchecked Sendable {
                             shouldPersistRawDictationFallback = false
                         }
 
-                        if trimmedFinalTranscript.isEmpty {
-                            self.statusText = shouldPressEnterAfterPaste ? enterOnlyStatusText : "Nothing to transcribe"
+                        if insertionTranscript.isEmpty {
+                            self.statusText = macroHadNothingToInsert
+                                ? emptyMacroStatusText
+                                : (shouldPressEnterAfterPaste ? enterOnlyStatusText : "Nothing to transcribe")
                             self.clearPendingOverlayDismissToken()
                             if !self.showPostTranscriptionUpdateReminderIfNeeded() {
                                 self.overlayManager.dismiss()
@@ -3045,7 +3078,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                             }
 
                             self.insertTranscriptWhenShortcutReleased(
-                                trimmedFinalTranscript, target: textInsertionTarget,
+                                insertionTranscript, target: textInsertionTarget,
                                 shouldPressEnter: shouldPressEnterAfterPaste,
                                 useOriginalField: useOriginalFieldInsertion
                             )
@@ -3054,7 +3087,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         self.audioRecorder.cleanup()
                         self.refreshAvailableMicrophonesIfNeeded()
 
-                        self.scheduleReadyStatusReset(after: 3, matching: [completionStatusText, "Nothing to transcribe", enterOnlyStatusText])
+                        self.scheduleReadyStatusReset(after: 3, matching: [completionStatusText, "Nothing to transcribe", enterOnlyStatusText, emptyMacroStatusText])
                     }
                 } catch is CancellationError {
                     await MainActor.run {
