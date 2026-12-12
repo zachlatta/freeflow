@@ -6,6 +6,7 @@ import AppKit
 final class RecordingOverlayState: ObservableObject {
     @Published var phase: OverlayPhase = .recording
     @Published var recordingStartedAt: ContinuousClock.Instant?
+    @Published var processingStartedAt: ContinuousClock.Instant?
     @Published var showsRecordingTimer = RecordingTimerPreference.defaultEnabled
     @Published var audioLevel: Float = 0.0
     @Published var recordingTriggerMode: RecordingTriggerMode = .hold
@@ -301,7 +302,8 @@ final class RecordingOverlayManager {
     }
 
     private func setTranscribingPhase() {
-        lockedOverlayWidth = overlayWindow?.frame.width ?? overlayWidth
+        lockedOverlayWidth = max(104, overlayWindow?.frame.width ?? overlayWidth)
+        overlayState.processingStartedAt = .now
         overlayState.phase = .transcribing
         showOverlayPanel(animatedResize: true)
     }
@@ -377,9 +379,11 @@ final class RecordingOverlayManager {
     }
 
     /// Equal wings keep the overlay balanced around the camera cutout.
-    /// Recording needs just enough room for the timer on the left.
+    /// Reserve enough space for the elapsed time in either wing.
     private var activeWingWidth: CGFloat {
-        overlayState.phase == .recording && overlayState.showsRecordingTimer ? 48 : 36
+        let showsTimer = overlayState.phase == .transcribing
+            || (overlayState.phase == .recording && overlayState.showsRecordingTimer)
+        return showsTimer ? 48 : 36
     }
 
     private var overlayFrame: NSRect {
@@ -477,6 +481,7 @@ final class RecordingOverlayManager {
     private func dismissAll() {
         lockedOverlayWidth = nil
         overlayState.recordingStartedAt = nil
+        overlayState.processingStartedAt = nil
         overlayState.isCommandMode = false
         overlayState.updateVersion = ""
         if let panel = overlayWindow {
@@ -537,7 +542,7 @@ struct WingedRecordingView: View {
                                     .transition(.opacity)
                             }
                             if state.showsRecordingTimer, let start = state.recordingStartedAt {
-                                RecordingElapsedTimeView(start: start)
+                                OverlayElapsedTimeView(start: start, label: "Recording duration")
                             } else {
                                 CompactWaveformView(
                                     audioLevel: state.audioLevel,
@@ -559,7 +564,7 @@ struct WingedRecordingView: View {
             Color.black
                 .frame(width: notchWidth, height: height)
 
-            // Right wing — stop button or failure X, horizontally centered.
+            // Right wing — elapsed processing time, stop button, or failure X.
             HStack {
                 Spacer(minLength: 0)
                 Group {
@@ -569,6 +574,9 @@ struct WingedRecordingView: View {
                             .foregroundStyle(.white)
                             .frame(width: 14, height: 14)
                             .background(Circle().fill(Color.red.opacity(0.92)))
+                            .transition(.opacity)
+                    } else if state.phase == .transcribing, let start = state.processingStartedAt {
+                        OverlayElapsedTimeView(start: start, label: "Processing duration")
                             .transition(.opacity)
                     } else if showsStopButton {
                         Button(action: onStopButtonPressed) {
@@ -991,15 +999,19 @@ struct RecordingOverlayView: View {
                                 .transition(.opacity)
                         } else if showsLiveRecordingContent {
                             if state.showsRecordingTimer, let start = state.recordingStartedAt {
-                                RecordingElapsedTimeView(start: start)
+                                OverlayElapsedTimeView(start: start, label: "Recording duration")
                                     .transition(.opacity)
                             } else {
                                 WaveformView(audioLevel: state.audioLevel, showsActivityPulse: true)
                                     .transition(.opacity)
                             }
-                        } else {
-                            ProcessingIndicatorView()
-                                .transition(.opacity)
+                        } else if let start = state.processingStartedAt {
+                            HStack(spacing: 4) {
+                                ProcessingIndicatorView()
+                                    .frame(width: 32)
+                                OverlayElapsedTimeView(start: start, label: "Processing duration")
+                            }
+                            .transition(.opacity)
                         }
                     }
 
@@ -1055,8 +1067,9 @@ struct RecordingOverlayView: View {
 /// The manager owns the start instant so rebuilding the overlay or switching
 /// from hold to toggle mode cannot reset the elapsed time. A monotonic clock
 /// also keeps system clock adjustments from changing the displayed duration.
-private struct RecordingElapsedTimeView: View {
+private struct OverlayElapsedTimeView: View {
     let start: ContinuousClock.Instant
+    let label: LocalizedStringKey
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { _ in
@@ -1066,7 +1079,7 @@ private struct RecordingElapsedTimeView: View {
                 .foregroundStyle(.white.opacity(0.9))
                 .fixedSize()
                 .frame(minWidth: 40)
-                .accessibilityLabel("Recording duration")
+                .accessibilityLabel(Text(label))
                 .accessibilityValue("\(seconds / 60) minutes, \(seconds % 60) seconds")
         }
     }
