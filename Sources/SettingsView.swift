@@ -2187,6 +2187,69 @@ struct RunLogView: View {
 
 // MARK: - Run Log Entry
 
+/// Review changes locally. Restoring a phrase only affects the selectable draft.
+private struct TranscriptReviewView: View {
+    let original: String
+    let cleaned: String
+    @State private var review: TranscriptReview?
+    @State private var restored: Set<Int> = []
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button(review == nil ? "Review Changes" : "Hide Changes") {
+                if review == nil {
+                    review = TranscriptReview(original: original, cleaned: cleaned)
+                } else {
+                    review = nil
+                    restored.removeAll()
+                }
+            }
+            .buttonStyle(.link)
+            .font(.caption)
+
+            if let review {
+                ForEach(review.changes, id: \.self) { index in
+                    let segment = review.segments[index]
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Original: \(visible(segment.original))")
+                            Text("Cleaned: \(visible(segment.cleaned))")
+                                .foregroundStyle(.secondary)
+                        }
+                        .font(.caption)
+                        Spacer()
+                        Button(restored.contains(index) ? "Use Cleaned" : "Restore Original") {
+                            if restored.contains(index) {
+                                restored.remove(index)
+                            } else {
+                                restored.insert(index)
+                            }
+                        }
+                        .controlSize(.small)
+                    }
+                }
+
+                Text("Reviewed draft")
+                    .font(.caption.bold())
+                Text(review.text(restoring: restored))
+                    .font(.system(.caption, design: .monospaced))
+                    .textSelection(.enabled)
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color(nsColor: .controlBackgroundColor))
+                    .cornerRadius(4)
+            }
+        }
+    }
+
+    private func visible(_ text: String) -> String {
+        if text.isEmpty { return "—" }
+        return text.replacingOccurrences(of: "\n", with: "↵")
+            .replacingOccurrences(of: "\t", with: "⇥")
+            .replacingOccurrences(of: " ", with: "·")
+    }
+}
+
 struct RunLogEntryView: View {
     private let actionIconSize: CGFloat = 28
     let item: PipelineHistoryItem
@@ -2512,6 +2575,17 @@ struct RunLogEntryView: View {
                                                 .background(Color(nsColor: .controlBackgroundColor))
                                                 .cornerRadius(4)
                                         }
+                                    }
+
+                                    if item.intent == .dictation,
+                                       !item.rawTranscript.isEmpty,
+                                       !item.postProcessedTranscript.isEmpty,
+                                       item.rawTranscript != item.postProcessedTranscript {
+                                        TranscriptReviewView(
+                                            original: item.rawTranscript,
+                                            cleaned: item.postProcessedTranscript
+                                        )
+                                        .id([item.rawTranscript, item.postProcessedTranscript])
                                     }
 
                                     if !item.postProcessedTranscript.isEmpty {

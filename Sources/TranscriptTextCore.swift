@@ -181,3 +181,82 @@ enum TranscriptOutputSanitizer {
         })
     }
 }
+
+/// A review is a temporary reconstruction of the two stored transcripts.
+/// Keep whitespace as tokens so either version can be reproduced exactly.
+struct TranscriptReview {
+    struct Segment: Equatable {
+        let original: String
+        let cleaned: String
+    }
+
+    let segments: [Segment]
+
+    var changes: [Int] {
+        segments.indices.filter { segments[$0].original != segments[$0].cleaned }
+    }
+
+    func text(restoring indices: Set<Int>) -> String {
+        segments.indices.map { index in
+            indices.contains(index) ? segments[index].original : segments[index].cleaned
+        }.joined()
+    }
+
+    init(original: String, cleaned: String) {
+        // Bound the worst-case work of CollectionDifference for long rewrites.
+        let wholeEdit = Segment(original: original, cleaned: cleaned)
+        guard original.utf8.count + cleaned.utf8.count <= 32_768 else {
+            segments = [wholeEdit]
+            return
+        }
+
+        let before = Self.tokens(original)
+        let after = Self.tokens(cleaned)
+        guard before.count + after.count <= 1_500 else {
+            segments = [wholeEdit]
+            return
+        }
+
+        let difference = after.difference(from: before)
+        var removed = Set<Int>()
+        var inserted = Set<Int>()
+        for change in difference {
+            switch change {
+            case .remove(let index, _, _): removed.insert(index)
+            case .insert(let index, _, _): inserted.insert(index)
+            }
+        }
+
+        var result: [Segment] = []
+        var i = 0
+        var j = 0
+        while i < before.count || j < after.count {
+            let originalStart = i
+            let cleanedStart = j
+            if removed.contains(i) || inserted.contains(j) {
+                while removed.contains(i) { i += 1 }
+                while inserted.contains(j) { j += 1 }
+            } else {
+                while i < before.count && j < after.count && !removed.contains(i) && !inserted.contains(j) {
+                    i += 1
+                    j += 1
+                }
+            }
+            result.append(Segment(original: before[originalStart..<i].joined(), cleaned: after[cleanedStart..<j].joined()))
+        }
+        segments = result
+    }
+
+    private static func tokens(_ text: String) -> [String] {
+        var result: [String] = []
+        var start = text.startIndex
+        for index in text.indices where index != start {
+            if text[index].isWhitespace != text[start].isWhitespace {
+                result.append(String(text[start..<index]))
+                start = index
+            }
+        }
+        if start < text.endIndex { result.append(String(text[start...])) }
+        return result
+    }
+}
