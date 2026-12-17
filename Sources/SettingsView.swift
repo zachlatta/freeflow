@@ -1668,7 +1668,7 @@ struct PromptsSettingsView: View {
             && appState.customSystemPromptLastModified < PostProcessingService.defaultSystemPromptDate
 
         return VStack(alignment: .leading, spacing: 10) {
-            Text("Controls how raw transcriptions are cleaned up.")
+            Text("Controls how raw transcriptions are cleaned up. Even with a custom prompt, an EMPTY reply for a long dictation can trigger a retry or paste the original text.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
