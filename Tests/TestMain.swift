@@ -24,6 +24,7 @@ struct FreeFlowTests {
         AppTextInsertionDispatchTests.run()
         await TranscriptionServiceTests.run()
         await APIConfigurationDraftTests.run()
+        WaveformAmplitudeTests.run()
         print("FreeFlowTests passed")
     }
 }
