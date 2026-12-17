@@ -27,6 +27,7 @@ TEST_PRODUCTION_SOURCES = \
 	Sources/ModelConfiguration.swift \
 	Sources/OriginalFieldInsertionPreference.swift \
 	Sources/PipelineHistoryItem.swift \
+	Sources/PipelineHistoryRetry.swift \
 	Sources/PipelineHistoryStore.swift \
 	Sources/PostProcessingService.swift \
 	Sources/RealtimeFinalizationAwaiter.swift \

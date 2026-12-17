@@ -14,24 +14,49 @@ enum PipelineHistoryRetryTests {
             )
         }
 
+        var errorMessage: String?
+        var lastTranscript = "Previous"
+        var publications: [String] = []
+        func finish(_ commit: () throws -> PipelineHistoryStore.RetryResult) {
+            PipelineHistoryRetry.finish(commit: commit, errorMessage: &errorMessage) { text in
+                lastTranscript = text
+                publications.append(text)
+            }
+        }
+
         do {
             let original = item("", status: "Error: unavailable")
             _ = try store.append(original, maxCount: 1)
             for empty in ["", "  \n"] {
-                let result = try store.commitRetry(item(empty))
-                TestSupport.expectEqual(result, .noText)
+                finish { try store.commitRetry(item(empty)) }
+                TestSupport.expectEqual(errorMessage, PipelineHistoryRetry.emptyMessage)
+                TestSupport.expectEqual(lastTranscript, "Previous")
+                TestSupport.expect(publications.isEmpty, "Empty results must not publish")
                 let row = store.loadAllHistory().first
                 TestSupport.expectEqual(row?.postProcessingStatus, original.postProcessingStatus)
                 TestSupport.expectEqual(row?.audioFileName, original.audioFileName)
             }
-            let saved = try store.commitRetry(item("Synthetic result"))
-            TestSupport.expectEqual(saved, .saved("Synthetic result"))
+            finish { try store.commitRetry(item("Synthetic result")) }
+            TestSupport.expect(errorMessage == nil, "Successful recovery must clear the retry error")
+            TestSupport.expectEqual(lastTranscript, "Synthetic result")
+            TestSupport.expectEqual(publications, ["Synthetic result"])
             TestSupport.expectEqual(store.loadAllHistory().first?.postProcessingStatus, "Done")
 
+            finish { throw CocoaError(.fileWriteUnknown) }
+            TestSupport.expectEqual(errorMessage, PipelineHistoryRetry.saveFailureMessage)
+            TestSupport.expectEqual(lastTranscript, "Synthetic result")
+            TestSupport.expectEqual(publications, ["Synthetic result"])
+
             _ = try store.delete(id: id)
-            let late = try store.commitRetry(item("Late result"))
-            TestSupport.expectEqual(late, .removed)
+            finish { try store.commitRetry(item("Late result")) }
+            TestSupport.expectEqual(lastTranscript, "Synthetic result")
+            TestSupport.expectEqual(publications, ["Synthetic result"])
             TestSupport.expect(store.loadAllHistory().isEmpty, "A late retry must not recreate its run")
+
+            errorMessage = "Other problem"
+            finish { .saved("Another result") }
+            TestSupport.expectEqual(errorMessage, "Other problem")
+            TestSupport.expectEqual(publications, ["Synthetic result", "Another result"])
         } catch {
             TestSupport.expect(false, "Synthetic history retry failed")
         }
