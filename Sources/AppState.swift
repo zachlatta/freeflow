@@ -1393,17 +1393,14 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         contextBundleIdentifier: item.contextBundleIdentifier,
                         contextWindowTitle: item.contextWindowTitle
                     )
-                    do {
-                        try pipelineHistoryStore.update(updatedItem)
+                    PipelineHistoryRetry.finish(
+                        commit: { try pipelineHistoryStore.commitRetry(updatedItem) },
+                        errorMessage: &errorMessage
+                    ) { text in
                         pipelineHistory = pipelineHistoryStore.loadAllHistory()
-                        let trimmedRetryTranscript = finalTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !trimmedRetryTranscript.isEmpty {
-                            lastTranscript = trimmedRetryTranscript
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(trimmedRetryTranscript, forType: .string)
-                        }
-                    } catch {
-                        errorMessage = "Failed to save retry result: \(error.localizedDescription)"
+                        lastTranscript = text
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(text, forType: .string)
                     }
                     retryingItemIDs.remove(item.id)
                 }
