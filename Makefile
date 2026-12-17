@@ -26,6 +26,8 @@ TEST_PRODUCTION_SOURCES = \
 	Sources/LLMCooldownManager.swift \
 	Sources/ModelConfiguration.swift \
 	Sources/OriginalFieldInsertionPreference.swift \
+	Sources/PipelineHistoryItem.swift \
+	Sources/PipelineHistoryStore.swift \
 	Sources/PostProcessingService.swift \
 	Sources/RealtimeFinalizationAwaiter.swift \
 	Sources/RealtimeTranscriptFallback.swift \
