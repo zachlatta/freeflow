@@ -2913,6 +2913,10 @@ struct VoiceMacroEditorView: View {
                     .font(.system(.body, design: .monospaced))
                     .frame(height: 150)
                     .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.3), lineWidth: 1))
+                Text("Use \(VoiceMacroTemplate.clipboardPlaceholder) to insert your current clipboard text. It is filled in locally when you paste, and is not saved to history or sent to any model.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             HStack {
