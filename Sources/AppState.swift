@@ -2794,7 +2794,9 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 dictationLanguage: dictationLanguage,
                 contextSummaryProvider: contextSummaryProvider
             )
-            return (result.transcript, .postProcessingSucceeded, result.prompt)
+            let outcome: TranscriptProcessingOutcome = result.rejectedPromptEcho
+                ? .postProcessingFailedFallback : .postProcessingSucceeded
+            return (result.transcript, outcome, result.prompt)
         } catch {
             os_log(.error, log: recordingLog, "Post-processing failed: %{public}@", error.localizedDescription)
             return (trimmedRawTranscript, .postProcessingFailedFallback, "")

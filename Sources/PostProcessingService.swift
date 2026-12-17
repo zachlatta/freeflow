@@ -34,6 +34,7 @@ enum PostProcessingError: LocalizedError {
 struct PostProcessingResult {
     let transcript: String
     let prompt: String
+    var rejectedPromptEcho = false
 }
 
 final class PostProcessingService {
@@ -621,7 +622,8 @@ Model: \(model)
         ) {
             return PostProcessingResult(
                 transcript: transcript.trimmingCharacters(in: .whitespacesAndNewlines),
-                prompt: promptForDisplay
+                prompt: promptForDisplay,
+                rejectedPromptEcho: true
             )
         }
 

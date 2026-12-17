@@ -1877,6 +1877,9 @@ struct PromptsSettingsView: View {
                     customSystemPrompt: customPrompt
                 )
                 await MainActor.run {
+                    if result.rejectedPromptEcho {
+                        systemTestError = "Cleanup repeated part of the request. Showing the original dictation."
+                    }
                     systemTestOutput = result.transcript
                     systemTestPrompt = result.prompt
                     systemTestRunning = false

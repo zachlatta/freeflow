@@ -55,6 +55,7 @@ enum PostProcessingServiceTests {
                         customVocabulary: "", outputLanguage: "German"
                     )
                     TestSupport.expectEqual(result.transcript, "please check the build")
+                    TestSupport.expect(result.rejectedPromptEcho, "Raw fallback must not report cleanup success")
                 } catch {
                     TestSupport.expect(false, "Synthetic echo should safely return raw dictation")
                 }
