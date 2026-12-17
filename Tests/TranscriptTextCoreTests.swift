@@ -7,6 +7,12 @@ enum TranscriptTextCoreTests {
         testInvalidTranscriptResponses()
         testHighConfidenceHallucinationsAreSuppressed()
         testPossibleRealSpeechIsPreserved()
+        testSubtitleCreditMatcherRecognizesKnownCredits()
+        testSubtitleCreditMatcherRejectsLegitimateDictation()
+        testSubtitleCreditHallucinationsAreSuppressed()
+        testSubtitleCreditsArePreservedWithoutNoSpeechEvidence()
+        testMixedSpeechKeepsEntireTranscript()
+        testEverySegmentNeedsValidNoSpeechEvidence()
         testPostProcessedTranscriptSanitization()
         testModeSpecificSanitization()
         testInstructionExecutionGuard()
@@ -76,6 +82,168 @@ enum TranscriptTextCoreTests {
             try? TranscriptionResponseParser.parse(unrelatedSpeech),
             "Synthetic project update."
         )
+    }
+
+    private static func testSubtitleCreditMatcherRecognizesKnownCredits() {
+        let credits = [
+            "Subtitles by the Amara.org community",
+            "subtitles BY the amara.org Community!",
+            "  Subtitles by the Amara.org community.  ",
+            "Untertitel im Auftrag des ZDF, 2017",
+            "Untertitel im Auftrag des ZDF für funk, 2017",
+            "UNTERTITEL IM AUFTRAG DES ZDF FUR FUNK",
+            "Untertitelung des ZDF, 2020",
+            "Untertitel der Amara.org-Community",
+            "Sous-titres réalisés par la communauté d'Amara.org",
+            "Sous-titres realises para la communaute d’Amara.org",
+            "Sous-titrage Société Radio-Canada",
+            "Subtítulos realizados por la comunidad de Amara.org",
+            "Subtitulos por la comunidad de Amara.org",
+            "Sottotitoli creati dalla comunità Amara.org",
+            "Sottotitoli e revisione a cura di QTSS",
+            "Legendas pela comunidade Amara.org",
+            "Ondertitels ingediend door de Amara.org gemeenschap",
+            "Napisy stworzone przez społeczność Amara.org",
+            "Undertekster av Ai-Media",
+            "Altyazı M.K.",
+            "Субтитры сделал DimaTorzok",
+            "Субтитры создавал DimaTorzok.",
+            "字幕by索兰娅",
+            "字幕由Amara.org社区提供",
+            "ترجمة نانسي قنقر"
+        ]
+        for credit in credits {
+            TestSupport.expect(
+                SubtitleCreditMatcher.isSubtitleCredit(credit),
+                "Expected subtitle credit to match: \(credit)"
+            )
+        }
+    }
+
+    private static func testSubtitleCreditMatcherRejectsLegitimateDictation() {
+        let dictation = [
+            "",
+            "   ",
+            "Subtitles",
+            "Add subtitles by tomorrow",
+            "Subtitles by Friday",
+            "Subtitles by the Amara.org community are great",
+            "Can you add subtitles by the Amara.org community deadline?",
+            "I volunteer with the Amara.org community",
+            "Amara.org",
+            "Check the subtitles on the synthetic launch video.",
+            "Untertitel bitte bis morgen hinzufügen",
+            "Untertitel im Auftrag des Kunden",
+            "Untertitel im Auftrag des ZDF sind fertig",
+            "Sous-titres pour la vidéo de demain",
+            "Subtítulos para el video sintético",
+            "Sottotitoli per la riunione",
+            "Legendas para o vídeo",
+            "Napisy do filmu",
+            "Undertekster til videoen",
+            "Субтитры для видео",
+            "字幕",
+            "Thanks to the credits team",
+            "Untertitel im Auftrag des ZDF 17",
+            "Untertitel im Auftrag des ZDF 3017",
+            "Subtitles by the Amara.org community 2017 edition"
+        ]
+        for text in dictation {
+            TestSupport.expect(
+                !SubtitleCreditMatcher.isSubtitleCredit(text),
+                "Expected legitimate dictation not to match: \(text)"
+            )
+        }
+    }
+
+    private static func testSubtitleCreditHallucinationsAreSuppressed() {
+        for credit in [
+            "Subtitles by the Amara.org community",
+            "Untertitel im Auftrag des ZDF, 2021",
+            "Sous-titres réalisés para la communauté d'Amara.org",
+            "Субтитры сделал DimaTorzok"
+        ] {
+            let data = jsonData([
+                "text": credit,
+                "segments": [["text": credit, "no_speech_prob": 0.6]]
+            ])
+            TestSupport.expectEqual(try? TranscriptionResponseParser.parse(data), "")
+        }
+
+        let atThreshold = jsonData([
+            "text": "Undertekster av Ai-Media",
+            "segments": [["no_speech_prob": 0.1]]
+        ])
+        TestSupport.expectEqual(try? TranscriptionResponseParser.parse(atThreshold), "")
+    }
+
+    private static func testSubtitleCreditsArePreservedWithoutNoSpeechEvidence() {
+        let credit = "Subtitles by the Amara.org community"
+
+        let lowProbability = jsonData([
+            "text": credit,
+            "segments": [["text": credit, "no_speech_prob": 0.099]]
+        ])
+        TestSupport.expectEqual(try? TranscriptionResponseParser.parse(lowProbability), credit)
+
+        let missingMetadata = jsonData(["text": credit])
+        TestSupport.expectEqual(try? TranscriptionResponseParser.parse(missingMetadata), credit)
+
+        let missingProbability = jsonData([
+            "text": credit,
+            "segments": [["text": credit]]
+        ])
+        TestSupport.expectEqual(try? TranscriptionResponseParser.parse(missingProbability), credit)
+
+        let shortRequest = "Add subtitles by tomorrow."
+        let shortRequestData = jsonData([
+            "text": shortRequest,
+            "segments": [["text": shortRequest, "no_speech_prob": 0.9]]
+        ])
+        TestSupport.expectEqual(try? TranscriptionResponseParser.parse(shortRequestData), shortRequest)
+    }
+
+    private static func testMixedSpeechKeepsEntireTranscript() {
+        let credit = "Subtitles by the Amara.org community"
+        let examples: [[String]] = [
+            [credit, " were great."],
+            ["Please verify", " " + credit],
+            [" Synthetic project update.", " " + credit + "  "],
+            ["Untertitel im Auftrag des ZDF, 2017.", " Synthetischer Bericht."],
+            ["Субтитры сделал DimaTorzok", " Синтетический текст.", " Субтитры создавал DimaTorzok"],
+            ["Synthetic intro. ", credit, " Synthetic outro."]
+        ]
+        for parts in examples {
+            let text = parts.joined()
+            let segments: [[String: Any]] = parts.map { ["text": $0, "no_speech_prob": 0.9] }
+            let data = jsonData(["text": text, "segments": segments])
+            TestSupport.expectEqual(try? TranscriptionResponseParser.parse(data), text)
+        }
+    }
+
+    private static func testEverySegmentNeedsValidNoSpeechEvidence() {
+        let credit = "Untertitel im Auftrag des ZDF"
+        let first: [String: Any] = ["text": "Untertitel", "no_speech_prob": 0.7]
+        let rest = " im Auftrag des ZDF"
+        let invalid: [Any] = [true, false, "0.8", NSNull(), -1, 0.099, 1.8]
+        for value in invalid {
+            let single: [String: Any] = ["text": credit, "no_speech_prob": value]
+            let second: [String: Any] = ["text": rest, "no_speech_prob": value]
+            for segments in [[single], [first, second]] {
+                let data = jsonData(["text": credit, "segments": segments])
+                TestSupport.expectEqual(try? TranscriptionResponseParser.parse(data), credit)
+            }
+        }
+
+        let empty = jsonData(["text": credit, "segments": []])
+        TestSupport.expectEqual(try? TranscriptionResponseParser.parse(empty), credit)
+        let missing = jsonData(["text": credit, "segments": [first, ["text": rest]]])
+        TestSupport.expectEqual(try? TranscriptionResponseParser.parse(missing), credit)
+
+        // A numeric 1 is valid even though the JSON boolean true is not.
+        let second: [String: Any] = ["text": rest, "no_speech_prob": 1]
+        let valid = jsonData(["text": credit, "segments": [first, second]])
+        TestSupport.expectEqual(try? TranscriptionResponseParser.parse(valid), "")
     }
 
     private static func testPostProcessedTranscriptSanitization() {
