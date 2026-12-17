@@ -16,7 +16,7 @@ enum PostProcessingError: LocalizedError {
         case .requestFailed(let statusCode, let details):
             "Post-processing failed with status \(statusCode): \(details)"
         case .rateLimited(let model, let retryAfter):
-            "Model \(model) rate-limited — retry in \(Int(retryAfter))s"
+            "Model \(model) rate-limited — retry in \(Self.wholeSeconds(retryAfter))s"
         case .invalidResponse(let details):
             "Invalid post-processing response: \(details)"
         case .invalidInput(let details):
@@ -28,6 +28,12 @@ enum PostProcessingError: LocalizedError {
         case .suspectedInstructionExecution:
             "Post-processing output looked like it answered the transcript instead of cleaning it"
         }
+    }
+
+    /// Whole seconds for display. `Int(_:)` traps on NaN, infinity and values beyond `Int`.
+    private static func wholeSeconds(_ seconds: TimeInterval) -> Int {
+        guard seconds.isFinite, seconds > 0 else { return 0 }
+        return seconds < Double(Int.max) ? Int(seconds) : Int.max
     }
 }
 
