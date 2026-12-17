@@ -1,10 +1,12 @@
 import Foundation
+import os
 
 enum LazyAccessibilityActivationCoreTests {
     static func run() {
         testChromiumBrowserMatching()
         testChromiumBrowserGetsBothAttributesInOrder()
         testElectronAppGetsOnlyManualAccessibility()
+        testVSCodeRetry()
         testNativeAppIsNeverWritten()
         testFailedWriteDoesNotSkipLaterAttribute()
         testActivationIsReappliedEachTime()
@@ -53,6 +55,45 @@ enum LazyAccessibilityActivationCoreTests {
             setTrue: { writes.append($0); return true }
         )
         TestSupport.expectEqual(writes, ["AXManualAccessibility"])
+    }
+
+    private static func testVSCodeRetry() {
+        for cancel in [false, true] {
+            let request = LazyAccessibilityRequest()
+            let writes = OSAllocatedUnfairLock(initialState: [String]())
+            var retry: (@Sendable () -> Void)?
+            core.prepare(
+                bundleIdentifier: "com.microsoft.VSCode",
+                activate: {
+                    core.activate(
+                        bundleIdentifier: "com.microsoft.VSCode",
+                        isElectronApp: { true },
+                        canWrite: { request.allowsWrite(isTrusted: true, isCurrentTarget: true) },
+                        setTrue: { attribute in
+                            writes.withLock { $0.append(attribute) }
+                            return true
+                        }
+                    )
+                },
+                schedule: { delay, work in
+                    TestSupport.expectEqual(delay, 2.5)
+                    TestSupport.expect(retry == nil, "Only one retry should be scheduled")
+                    retry = work
+                }
+            )
+            TestSupport.expectEqual(writes.withLock { $0 }, ["AXManualAccessibility"])
+            TestSupport.expect(retry != nil, "VS Code needs a delayed opt-in even after a successful write")
+            if cancel { request.cancel() }
+            retry?()
+            let expected = Array(repeating: "AXManualAccessibility", count: cancel ? 1 : 2)
+            TestSupport.expectEqual(writes.withLock { $0 }, expected)
+        }
+
+        for bundle in ["com.google.Chrome", "com.microsoft.VSCodeOther", "com.example.editor", nil] {
+            core.prepare(bundleIdentifier: bundle, activate: {}, schedule: { _, _ in
+                fatalError("Only VS Code should receive a delayed retry")
+            })
+        }
     }
 
     private static func testNativeAppIsNeverWritten() {

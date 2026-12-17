@@ -64,6 +64,19 @@ enum LazyAccessibilityActivationCore {
         return results
     }
 
+    /// VS Code can acknowledge the first opt-in but still expose an empty selection.
+    /// A second request after the editor has initialized lets subsequent selections through.
+    static func prepare(
+        bundleIdentifier: String?,
+        activate: @escaping @Sendable () -> Void,
+        schedule: (TimeInterval, @escaping @Sendable () -> Void) -> Void
+    ) {
+        activate()
+        if bundleIdentifier == "com.microsoft.VSCode" {
+            schedule(2.5, activate)
+        }
+    }
+
     static func isElectronBundle(at bundleURL: URL?, fileExists: (String) -> Bool) -> Bool {
         guard let bundleURL else { return false }
         let framework = bundleURL
@@ -73,8 +86,20 @@ enum LazyAccessibilityActivationCore {
 }
 
 enum LazyAccessibilityActivation {
-    /// Writes only boolean opt-in flags; reads no content. Call off the main thread.
-    static func activate(app: NSRunningApplication, processIdentifier: pid_t, request: LazyAccessibilityRequest) {
+    static func prepare(
+        app: NSRunningApplication, processIdentifier: pid_t, request: LazyAccessibilityRequest, queue: DispatchQueue
+    ) {
+        queue.async {
+            LazyAccessibilityActivationCore.prepare(
+                bundleIdentifier: app.bundleIdentifier,
+                activate: { activate(app: app, processIdentifier: processIdentifier, request: request) },
+                schedule: { delay, work in queue.asyncAfter(deadline: .now() + delay, execute: work) }
+            )
+        }
+    }
+
+    /// Check trust, focus and cancellation again on every attempt, including the delayed one.
+    private static func activate(app: NSRunningApplication, processIdentifier: pid_t, request: LazyAccessibilityRequest) {
         func canWrite() -> Bool {
             // Compare running applications, not just PIDs or bundle IDs, across relaunches.
             request.allowsWrite(

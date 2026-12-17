@@ -1839,9 +1839,9 @@ final class AppState: ObservableObject, @unchecked Sendable {
         guard pid > 0 else { return }
         let request = LazyAccessibilityRequest()
         pendingEditModeActivation = request
-        insertionAccessibilityQueue.async {
-            LazyAccessibilityActivation.activate(app: app, processIdentifier: pid, request: request)
-        }
+        LazyAccessibilityActivation.prepare(
+            app: app, processIdentifier: pid, request: request, queue: insertionAccessibilityQueue
+        )
     }
 
     func stopHotkeyMonitoring() {
