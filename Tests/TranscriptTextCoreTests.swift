@@ -11,8 +11,8 @@ enum TranscriptTextCoreTests {
         testSubtitleCreditMatcherRejectsLegitimateDictation()
         testSubtitleCreditHallucinationsAreSuppressed()
         testSubtitleCreditsArePreservedWithoutNoSpeechEvidence()
-        testEdgeSubtitleCreditSegmentsAreStripped()
-        testEdgeSubtitleCreditStrippingIsConservative()
+        testMixedSpeechKeepsEntireTranscript()
+        testEverySegmentNeedsValidNoSpeechEvidence()
         testPostProcessedTranscriptSanitization()
         testModeSpecificSanitization()
         testInstructionExecutionGuard()
@@ -203,101 +203,47 @@ enum TranscriptTextCoreTests {
         TestSupport.expectEqual(try? TranscriptionResponseParser.parse(shortRequestData), shortRequest)
     }
 
-    private static func testEdgeSubtitleCreditSegmentsAreStripped() {
-        let trailing = jsonData([
-            "text": " Synthetic project update. Subtitles by the Amara.org community",
-            "segments": [
-                ["text": " Synthetic project update.", "no_speech_prob": 0.02],
-                ["text": " Subtitles by the Amara.org community", "no_speech_prob": 0.7]
-            ]
-        ])
-        TestSupport.expectEqual(
-            try? TranscriptionResponseParser.parse(trailing),
-            "Synthetic project update."
-        )
-
-        let leading = jsonData([
-            "text": "Untertitel im Auftrag des ZDF, 2017. Synthetischer Bericht.",
-            "segments": [
-                ["text": "Untertitel im Auftrag des ZDF, 2017.", "no_speech_prob": 0.5],
-                ["text": " Synthetischer Bericht.", "no_speech_prob": 0.01]
-            ]
-        ])
-        TestSupport.expectEqual(
-            try? TranscriptionResponseParser.parse(leading),
-            "Synthetischer Bericht."
-        )
-
-        let bothEdges = jsonData([
-            "text": "Субтитры сделал DimaTorzok Синтетический текст. Субтитры создавал DimaTorzok",
-            "segments": [
-                ["text": "Субтитры сделал DimaTorzok", "no_speech_prob": 0.4],
-                ["text": " Синтетический текст.", "no_speech_prob": 0.03],
-                ["text": " Субтитры создавал DimaTorzok", "no_speech_prob": 0.4]
-            ]
-        ])
-        TestSupport.expectEqual(
-            try? TranscriptionResponseParser.parse(bothEdges),
-            "Синтетический текст."
-        )
-
-        let onlyCredits = jsonData([
-            "text": "Synthetic note. Subtitles by the Amara.org community",
-            "segments": [
-                ["text": "Synthetic note.", "no_speech_prob": 0.05],
-                ["text": " Subtitles by the Amara.org community", "no_speech_prob": 0.05]
-            ]
-        ])
-        TestSupport.expectEqual(
-            try? TranscriptionResponseParser.parse(onlyCredits),
-            "Synthetic note. Subtitles by the Amara.org community"
-        )
+    private static func testMixedSpeechKeepsEntireTranscript() {
+        let credit = "Subtitles by the Amara.org community"
+        let examples: [[String]] = [
+            [credit, " were great."],
+            ["Please verify", " " + credit],
+            [" Synthetic project update.", " " + credit + "  "],
+            ["Untertitel im Auftrag des ZDF, 2017.", " Synthetischer Bericht."],
+            ["Субтитры сделал DimaTorzok", " Синтетический текст.", " Субтитры создавал DimaTorzok"],
+            ["Synthetic intro. ", credit, " Synthetic outro."]
+        ]
+        for parts in examples {
+            let text = parts.joined()
+            let segments: [[String: Any]] = parts.map { ["text": $0, "no_speech_prob": 0.9] }
+            let data = jsonData(["text": text, "segments": segments])
+            TestSupport.expectEqual(try? TranscriptionResponseParser.parse(data), text)
+        }
     }
 
-    private static func testEdgeSubtitleCreditStrippingIsConservative() {
-        let interior = "Synthetic intro. Subtitles by the Amara.org community Synthetic outro."
-        let interiorData = jsonData([
-            "text": interior,
-            "segments": [
-                ["text": "Synthetic intro.", "no_speech_prob": 0.01],
-                ["text": " Subtitles by the Amara.org community", "no_speech_prob": 0.8],
-                ["text": " Synthetic outro.", "no_speech_prob": 0.01]
-            ]
-        ])
-        TestSupport.expectEqual(try? TranscriptionResponseParser.parse(interiorData), interior)
+    private static func testEverySegmentNeedsValidNoSpeechEvidence() {
+        let credit = "Untertitel im Auftrag des ZDF"
+        let first: [String: Any] = ["text": "Untertitel", "no_speech_prob": 0.7]
+        let rest = " im Auftrag des ZDF"
+        let invalid: [Any] = [true, false, "0.8", NSNull(), -1, 0.099, 1.8]
+        for value in invalid {
+            let single: [String: Any] = ["text": credit, "no_speech_prob": value]
+            let second: [String: Any] = ["text": rest, "no_speech_prob": value]
+            for segments in [[single], [first, second]] {
+                let data = jsonData(["text": credit, "segments": segments])
+                TestSupport.expectEqual(try? TranscriptionResponseParser.parse(data), credit)
+            }
+        }
 
-        let mentionsSubtitles = "Synthetic update. Add subtitles by Friday."
-        let mentionsData = jsonData([
-            "text": mentionsSubtitles,
-            "segments": [
-                ["text": "Synthetic update.", "no_speech_prob": 0.01],
-                ["text": " Add subtitles by Friday.", "no_speech_prob": 0.9]
-            ]
-        ])
-        TestSupport.expectEqual(try? TranscriptionResponseParser.parse(mentionsData), mentionsSubtitles)
+        let empty = jsonData(["text": credit, "segments": []])
+        TestSupport.expectEqual(try? TranscriptionResponseParser.parse(empty), credit)
+        let missing = jsonData(["text": credit, "segments": [first, ["text": rest]]])
+        TestSupport.expectEqual(try? TranscriptionResponseParser.parse(missing), credit)
 
-        let missingSegmentProbability = "Synthetic update. Subtitles by the Amara.org community"
-        let missingProbabilityData = jsonData([
-            "text": missingSegmentProbability,
-            "segments": [
-                ["text": "Synthetic update.", "no_speech_prob": 0.01],
-                ["text": " Subtitles by the Amara.org community"]
-            ]
-        ])
-        TestSupport.expectEqual(
-            try? TranscriptionResponseParser.parse(missingProbabilityData),
-            missingSegmentProbability
-        )
-
-        let segmentTextMismatch = "Synthetic update, Amara edition."
-        let mismatchData = jsonData([
-            "text": segmentTextMismatch,
-            "segments": [
-                ["text": "Synthetic update.", "no_speech_prob": 0.01],
-                ["text": " Subtitles by the Amara.org community", "no_speech_prob": 0.9]
-            ]
-        ])
-        TestSupport.expectEqual(try? TranscriptionResponseParser.parse(mismatchData), segmentTextMismatch)
+        // A numeric 1 is valid even though the JSON boolean true is not.
+        let second: [String: Any] = ["text": rest, "no_speech_prob": 1]
+        let valid = jsonData(["text": credit, "segments": [first, second]])
+        TestSupport.expectEqual(try? TranscriptionResponseParser.parse(valid), "")
     }
 
     private static func testPostProcessedTranscriptSanitization() {

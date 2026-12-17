@@ -1,10 +1,4 @@
 import Foundation
-import os.log
-
-private let transcriptTextLog = OSLog(
-    subsystem: "com.zachlatta.freeflow",
-    category: "Transcription"
-)
 
 enum TranscriptionResponseParsingError: Error, Equatable {
     case invalidResponse
@@ -12,8 +6,7 @@ enum TranscriptionResponseParsingError: Error, Equatable {
 
 enum TranscriptionResponseParser {
     // Whisper can emit these stock phrases for silence or background noise.
-    // Only suppress them when segment metadata independently reports a high
-    // probability of no speech, which protects genuine short dictations.
+    // Suppress only whole responses with no-speech evidence in every segment.
     private static let hallucinationPhrases: Set<String> = [
         "thank you",
         "thank you for watching",
@@ -44,7 +37,8 @@ enum TranscriptionResponseParser {
             if isHallucination(text: text, json: json) {
                 return ""
             }
-            return strippingEdgeSubtitleCredits(from: text, json: json)
+            // Segment boundaries can split a sentence. Keep mixed speech intact.
+            return text
         }
 
         let plainText = String(data: data, encoding: .utf8) ?? ""
@@ -68,71 +62,17 @@ enum TranscriptionResponseParser {
             return false
         }
 
-        // Logs deliberately omit the transcript text.
-        guard let segments = json["segments"] as? [[String: Any]] else {
-            os_log(
-                .info,
-                log: transcriptTextLog,
-                "Skipping hallucination filter: provider response has no segments/no_speech metadata"
-            )
+        guard let segments = json["segments"] as? [[String: Any]], !segments.isEmpty else {
             return false
         }
-
-        guard let noSpeechProb = segments.first?["no_speech_prob"] as? Double else {
-            os_log(
-                .info,
-                log: transcriptTextLog,
-                "Skipping hallucination filter: provider response omitted no_speech_prob"
-            )
-            return false
+        return segments.allSatisfy { segment in
+            // JSON booleans also bridge to NSNumber, so reject them explicitly.
+            guard let value = segment["no_speech_prob"] as? NSNumber,
+                  CFGetTypeID(value) != CFBooleanGetTypeID() else {
+                return false
+            }
+            return (hallucinationNoSpeechThreshold...1.0).contains(value.doubleValue)
         }
-        return noSpeechProb >= hallucinationNoSpeechThreshold
-    }
-
-    // Whisper sometimes appends (or, less often, prepends) a subtitle-credit
-    // segment to real speech that is followed by silence. Strip such an edge
-    // segment only when that segment's text is, in full, a known credit line
-    // and that same segment reports a high no-speech probability. Interior
-    // segments are never touched.
-    private static func strippingEdgeSubtitleCredits(from text: String, json: [String: Any]) -> String {
-        guard let segments = json["segments"] as? [[String: Any]], segments.count > 1 else {
-            return text
-        }
-
-        var result = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        var remaining = segments[...]
-        var stripped = false
-
-        while let last = remaining.last,
-              let creditText = subtitleCreditText(in: last),
-              result.hasSuffix(creditText) {
-            result = String(result.dropLast(creditText.count))
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            remaining = remaining.dropLast()
-            stripped = true
-        }
-
-        while let first = remaining.first,
-              let creditText = subtitleCreditText(in: first),
-              result.hasPrefix(creditText) {
-            result = String(result.dropFirst(creditText.count))
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            remaining = remaining.dropFirst()
-            stripped = true
-        }
-
-        return stripped ? result : text
-    }
-
-    private static func subtitleCreditText(in segment: [String: Any]) -> String? {
-        guard let segmentText = segment["text"] as? String,
-              let noSpeechProb = segment["no_speech_prob"] as? Double,
-              noSpeechProb >= hallucinationNoSpeechThreshold,
-              SubtitleCreditMatcher.isSubtitleCredit(segmentText) else {
-            return nil
-        }
-        let trimmed = segmentText.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
     }
 }
 
