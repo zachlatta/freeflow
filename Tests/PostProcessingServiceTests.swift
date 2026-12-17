@@ -16,6 +16,10 @@ enum PostProcessingServiceTests {
     private static let directive = "The dictation is primarily in Russian"
 
     private static func testPromptEchoFallsBackToRawDictation() {
+        let ordinary = PostProcessingResult(transcript: "Synthetic result", prompt: "")
+        TestSupport.expectEqual(ordinary.cleanupOutcome.statusMessage(isRetry: false), "Post-processing succeeded")
+        TestSupport.expectEqual(ordinary.cleanupOutcome.statusMessage(isRetry: true), "Post-processing succeeded (retried)")
+
         let syntheticContext = "Synthetic terminal context describes an invented build failure with twelve distinct diagnostic details today."
         for role in ["system", "user", "context", "partial"] {
             let recorder = RequestRecorder()
@@ -55,7 +59,14 @@ enum PostProcessingServiceTests {
                         customVocabulary: "", outputLanguage: "German"
                     )
                     TestSupport.expectEqual(result.transcript, "please check the build")
-                    TestSupport.expect(result.rejectedPromptEcho, "Raw fallback must not report cleanup success")
+                    TestSupport.expectEqual(
+                        result.cleanupOutcome.statusMessage(isRetry: false),
+                        "Post-processing failed, using raw transcript"
+                    )
+                    TestSupport.expectEqual(
+                        result.cleanupOutcome.statusMessage(isRetry: true),
+                        "Post-processing failed on retry, using raw transcript"
+                    )
                 } catch {
                     TestSupport.expect(false, "Synthetic echo should safely return raw dictation")
                 }

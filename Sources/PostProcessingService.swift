@@ -31,10 +31,30 @@ enum PostProcessingError: LocalizedError {
     }
 }
 
+enum CleanupOutcome {
+    case succeeded
+    case rawFallback
+
+    func statusMessage(isRetry: Bool) -> String {
+        switch self {
+        case .succeeded:
+            return isRetry ? "Post-processing succeeded (retried)" : "Post-processing succeeded"
+        case .rawFallback:
+            return isRetry
+                ? "Post-processing failed on retry, using raw transcript"
+                : "Post-processing failed, using raw transcript"
+        }
+    }
+}
+
 struct PostProcessingResult {
     let transcript: String
     let prompt: String
     var rejectedPromptEcho = false
+
+    var cleanupOutcome: CleanupOutcome {
+        rejectedPromptEcho ? .rawFallback : .succeeded
+    }
 }
 
 final class PostProcessingService {

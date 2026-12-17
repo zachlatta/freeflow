@@ -2670,8 +2670,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
     private enum TranscriptProcessingOutcome {
         case skippedEmptyRawTranscript
         case voiceMacro(command: String)
-        case postProcessingSucceeded
-        case postProcessingFailedFallback
+        case cleanup(CleanupOutcome)
         case preservedExactWording
         case preservedExactWordingTranslated
         case preservedExactWordingTranslationFailedFallback
@@ -2684,12 +2683,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 return "Skipped macros and post-processing for empty raw transcript"
             case .voiceMacro(let command):
                 return "Voice macro used: \(command)"
-            case .postProcessingSucceeded:
-                return isRetry ? "Post-processing succeeded (retried)" : "Post-processing succeeded"
-            case .postProcessingFailedFallback:
-                return isRetry
-                    ? "Post-processing failed on retry, using raw transcript"
-                    : "Post-processing failed, using raw transcript"
+            case .cleanup(let outcome):
+                return outcome.statusMessage(isRetry: isRetry)
             case .preservedExactWording:
                 return "Preserved exact wording, skipped post-processing"
             case .preservedExactWordingTranslated:
@@ -2794,12 +2789,10 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 dictationLanguage: dictationLanguage,
                 contextSummaryProvider: contextSummaryProvider
             )
-            let outcome: TranscriptProcessingOutcome = result.rejectedPromptEcho
-                ? .postProcessingFailedFallback : .postProcessingSucceeded
-            return (result.transcript, outcome, result.prompt)
+            return (result.transcript, .cleanup(result.cleanupOutcome), result.prompt)
         } catch {
             os_log(.error, log: recordingLog, "Post-processing failed: %{public}@", error.localizedDescription)
-            return (trimmedRawTranscript, .postProcessingFailedFallback, "")
+            return (trimmedRawTranscript, .cleanup(.rawFallback), "")
         }
     }
 
@@ -3009,7 +3002,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
 
                         let shouldPersistRawDictationFallback: Bool
                         switch result.outcome {
-                        case .postProcessingFailedFallback,
+                        case .cleanup(.rawFallback),
                              .preservedExactWordingTranslationFailedFallback:
                             shouldPersistRawDictationFallback = !trimmedFinalTranscript.isEmpty
                         default:
