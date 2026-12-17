@@ -1,6 +1,18 @@
 import AppKit
 import ApplicationServices
 import Foundation
+import os
+
+/// Invalidated on the main thread. Never hold the lock across an AX call.
+final class LazyAccessibilityRequest: Sendable {
+    private let cancelled = OSAllocatedUnfairLock(initialState: false)
+
+    func cancel() { cancelled.withLock { $0 = true } }
+
+    func allowsWrite(isTrusted: Bool, isCurrentTarget: Bool) -> Bool {
+        isTrusted && isCurrentTarget && !cancelled.withLock { $0 }
+    }
+}
 
 /// Chromium and Electron build their accessibility trees only after a client opts in. Until then,
 /// AXSelectedText reads fail and Edit Mode falls back to dictation (issue #237).
@@ -41,11 +53,15 @@ enum LazyAccessibilityActivationCore {
     static func activate(
         bundleIdentifier: String?,
         isElectronApp: () -> Bool,
+        canWrite: () -> Bool = { true },
         setTrue: (String) -> Bool
     ) -> [(attribute: String, succeeded: Bool)] {
-        attributes(bundleIdentifier: bundleIdentifier, isElectronApp: isElectronApp).map {
-            ($0, setTrue($0))
+        var results: [(attribute: String, succeeded: Bool)] = []
+        for attribute in attributes(bundleIdentifier: bundleIdentifier, isElectronApp: isElectronApp) {
+            guard canWrite() else { break }
+            results.append((attribute, setTrue(attribute)))
         }
+        return results
     }
 
     static func isElectronBundle(at bundleURL: URL?, fileExists: (String) -> Bool) -> Bool {
@@ -58,15 +74,25 @@ enum LazyAccessibilityActivationCore {
 
 enum LazyAccessibilityActivation {
     /// Writes only boolean opt-in flags; reads no content. Call off the main thread.
-    static func activate(processIdentifier: pid_t, bundleIdentifier: String?, bundleURL: URL?) {
+    static func activate(app: NSRunningApplication, processIdentifier: pid_t, request: LazyAccessibilityRequest) {
+        func canWrite() -> Bool {
+            // Compare running applications, not just PIDs or bundle IDs, across relaunches.
+            request.allowsWrite(
+                isTrusted: AXIsProcessTrusted(),
+                isCurrentTarget: app.isActive && !app.isTerminated
+                    && NSRunningApplication(processIdentifier: processIdentifier) == app
+            )
+        }
+        guard canWrite() else { return }
         let appElement = AXUIElementCreateApplication(processIdentifier)
         LazyAccessibilityActivationCore.activate(
-            bundleIdentifier: bundleIdentifier,
+            bundleIdentifier: app.bundleIdentifier,
             isElectronApp: {
-                LazyAccessibilityActivationCore.isElectronBundle(at: bundleURL) {
+                LazyAccessibilityActivationCore.isElectronBundle(at: app.bundleURL) {
                     FileManager.default.fileExists(atPath: $0)
                 }
             },
+            canWrite: canWrite,
             setTrue: { attribute in
                 AXUIElementSetAttributeValue(appElement, attribute as CFString, kCFBooleanTrue) == .success
             }

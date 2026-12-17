@@ -614,7 +614,11 @@ final class AppState: ObservableObject, @unchecked Sendable {
     @Published var lastTranscript: String = ""
     @Published var errorMessage: String?
     @Published var statusText: String = "Ready"
-    @Published var hasAccessibility = false
+    @Published var hasAccessibility = false {
+        didSet {
+            if !hasAccessibility { pendingEditModeActivation?.cancel() }
+        }
+    }
     @Published var hotkeyMonitoringErrorMessage: String?
     @Published var isDebugOverlayActive = false
     @Published var selectedSettingsTab: SettingsTab? = .general
@@ -668,6 +672,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
     private var activeRecordingTriggerMode: RecordingTriggerMode?
     private var activeTextInsertionTarget: AppTextInsertionTarget?
     private var insertionAccessibilityCancellable: AnyCancellable?
+    private var pendingEditModeActivation: LazyAccessibilityRequest?
     private let insertionAccessibilityQueue = DispatchQueue(label: "FreeFlow.insertion-accessibility", qos: .utility)
     private var activeOriginalFieldInsertionEnabled = false
     private var textInsertionTargetID: UUID?
@@ -1799,6 +1804,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
     }
 
     private func updateInsertionAccessibilityPreparation() {
+        pendingEditModeActivation?.cancel()
         insertionAccessibilityCancellable = nil
         guard shouldMonitorHotkeys, originalFieldInsertionEnabled || isCommandModeEnabled else { return }
         insertionAccessibilityCancellable = NSWorkspace.shared.notificationCenter
@@ -1824,28 +1830,23 @@ final class AppState: ObservableObject, @unchecked Sendable {
 
     /// Opts Chromium/Electron into their lazy trees on activation, so the shortcut's selection read
     /// never has to wait for the tree to build.
-    private func prepareForegroundApplicationForEditMode() {
+    private func prepareForegroundApplicationForEditMode(matching snapshot: AppSelectionSnapshot? = nil) {
+        pendingEditModeActivation?.cancel()
         guard shouldMonitorHotkeys, isCommandModeEnabled, AXIsProcessTrusted(),
-              let app = NSWorkspace.shared.frontmostApplication else { return }
-        prepareLazyAccessibilityTree(for: app)
-    }
-
-    /// Off the shortcut path; affects later selection reads only, never the snapshot already taken.
-    private func prepareLazyAccessibilityTree(for app: NSRunningApplication) {
-        let processIdentifier = app.processIdentifier
-        let bundleIdentifier = app.bundleIdentifier
-        let bundleURL = app.bundleURL
+              let app = NSWorkspace.shared.frontmostApplication,
+              snapshot == nil || app.bundleIdentifier == snapshot?.bundleIdentifier else { return }
+        let pid = app.processIdentifier
+        guard pid > 0 else { return }
+        let request = LazyAccessibilityRequest()
+        pendingEditModeActivation = request
         insertionAccessibilityQueue.async {
-            LazyAccessibilityActivation.activate(
-                processIdentifier: processIdentifier,
-                bundleIdentifier: bundleIdentifier,
-                bundleURL: bundleURL
-            )
+            LazyAccessibilityActivation.activate(app: app, processIdentifier: pid, request: request)
         }
     }
 
     func stopHotkeyMonitoring() {
         shouldMonitorHotkeys = false
+        pendingEditModeActivation?.cancel()
         insertionAccessibilityCancellable = nil
         hotkeyMonitoringErrorMessage = nil
         hotkeyManager.onShortcutEvent = nil
@@ -2099,10 +2100,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
 
     /// An unreadable selection means the tree was not ready; re-opt in asynchronously for the next press.
     private func rearmLazyAccessibilityTreeIfSelectionMissing(_ snapshot: AppSelectionSnapshot?) {
-        guard isCommandModeEnabled, snapshot?.selectedText == nil,
-              let app = NSWorkspace.shared.frontmostApplication,
-              app.bundleIdentifier == snapshot?.bundleIdentifier else { return }
-        prepareLazyAccessibilityTree(for: app)
+        guard let snapshot, snapshot.selectedText == nil else { return }
+        prepareForegroundApplicationForEditMode(matching: snapshot)
     }
 
     private func cancelPendingShortcutStart(resetMode: Bool = true) {

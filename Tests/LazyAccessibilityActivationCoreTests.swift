@@ -9,6 +9,8 @@ enum LazyAccessibilityActivationCoreTests {
         testFailedWriteDoesNotSkipLaterAttribute()
         testActivationIsReappliedEachTime()
         testElectronBundleDetection()
+        testStaleWorkNeverWrites()
+        testRecheckBetweenWrites()
     }
 
     private static let core = LazyAccessibilityActivationCore.self
@@ -91,6 +93,38 @@ enum LazyAccessibilityActivationCoreTests {
             )
         }
         TestSupport.expectEqual(writes, 6)
+    }
+
+    private static func testStaleWorkNeverWrites() {
+        let request = LazyAccessibilityRequest()
+        TestSupport.expect(!request.allowsWrite(isTrusted: false, isCurrentTarget: true), "Permission lost")
+        TestSupport.expect(!request.allowsWrite(isTrusted: true, isCurrentTarget: false), "App switched or relaunched")
+
+        // Hold the queue until Edit Mode or monitoring stops, then drain the stale work.
+        let queue = DispatchQueue(label: "test.staleAX")
+        queue.suspend()
+        queue.async {
+            core.activate(
+                bundleIdentifier: "com.google.Chrome",
+                isElectronApp: { false },
+                canWrite: { request.allowsWrite(isTrusted: true, isCurrentTarget: true) },
+                setTrue: { _ in fatalError("Cancelled request attempted a write") }
+            )
+        }
+        request.cancel()
+        queue.resume()
+        queue.sync {}
+    }
+
+    private static func testRecheckBetweenWrites() {
+        let request = LazyAccessibilityRequest()
+        let result = core.activate(
+            bundleIdentifier: "com.google.Chrome",
+            isElectronApp: { false },
+            canWrite: { request.allowsWrite(isTrusted: true, isCurrentTarget: true) },
+            setTrue: { _ in request.cancel(); return true }
+        )
+        TestSupport.expectEqual(result.map(\.attribute), ["AXManualAccessibility"])
     }
 
     private static func testElectronBundleDetection() {
