@@ -2,6 +2,7 @@ import Foundation
 
 enum PostProcessingServiceTests {
     static func run() {
+        testPromptEchoFallsBackToRawDictation()
         testAutoDetectAndEnglishLeavePromptUnchanged()
         testSelectedLanguageIsNamed()
         testOutputLanguageTakesPrecedence()
@@ -10,8 +11,9 @@ enum PostProcessingServiceTests {
         testEnglishRequestIsUnchanged()
         testEmptyLatestContextStillProcessesCleanupAndCommand()
         testFallbackRefreshesContextForCleanupAndCommand()
-        testPromptEchoFallsBackToRawDictation()
     }
+
+    private static let directive = "The dictation is primarily in Russian"
 
     private static func testPromptEchoFallsBackToRawDictation() {
         let syntheticContext = "Synthetic terminal context describes an invented build failure with twelve distinct diagnostic details today."
@@ -62,8 +64,6 @@ enum PostProcessingServiceTests {
             TestSupport.expectEqual(recorder.captured.count, 1)
         }
     }
-
-    private static let directive = "The dictation is primarily in Russian"
 
     private static func testAutoDetectAndEnglishLeavePromptUnchanged() {
         for language in ["", "  ", "English"] {
