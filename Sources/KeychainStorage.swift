@@ -21,27 +21,31 @@ enum AppSettingsStorage {
     // MARK: - Public API
 
     static func load(account: String) -> String? {
-        migrateFromKeychainIfNeeded(account: account)
-        let dict = loadSettings()
-        return dict[account]
+        let url = settingsFileURL
+        migrateFromKeychainIfNeeded(
+            account: account, to: url,
+            readKeychain: loadFromKeychain, deleteKeychain: deleteFromKeychain
+        )
+        return loadSettings(from: url)[account]
     }
 
     static func save(_ value: String, account: String) {
-        var dict = loadSettings()
+        let url = settingsFileURL
+        var dict = loadSettings(from: url)
         dict[account] = value
-        writeSettings(dict)
+        try? writeSettings(dict, to: url)
     }
 
     static func delete(account: String) {
-        var dict = loadSettings()
+        let url = settingsFileURL
+        var dict = loadSettings(from: url)
         dict.removeValue(forKey: account)
-        writeSettings(dict)
+        try? writeSettings(dict, to: url)
     }
 
     // MARK: - File I/O
 
-    private static func loadSettings() -> [String: String] {
-        let url = settingsFileURL
+    private static func loadSettings(from url: URL) -> [String: String] {
         guard FileManager.default.fileExists(atPath: url.path),
               let data = try? Data(contentsOf: url),
               let dict = try? JSONDecoder().decode([String: String].self, from: data) else {
@@ -50,12 +54,11 @@ enum AppSettingsStorage {
         return dict
     }
 
-    private static func writeSettings(_ dict: [String: String]) {
-        guard let data = try? JSONEncoder().encode(dict) else { return }
-        let url = settingsFileURL
-        try? data.write(to: url, options: [.atomic])
+    private static func writeSettings(_ dict: [String: String], to url: URL) throws {
+        let data = try JSONEncoder().encode(dict)
+        try data.write(to: url, options: [.atomic])
         // Restrict to owner-only read/write (0600)
-        try? FileManager.default.setAttributes(
+        try FileManager.default.setAttributes(
             [.posixPermissions: 0o600],
             ofItemAtPath: url.path
         )
@@ -65,25 +68,31 @@ enum AppSettingsStorage {
 
     private static let migrationDoneKey = "keychain_migration_done"
 
-    private static func migrateFromKeychainIfNeeded(account: String) {
-        let dict = loadSettings()
-        if dict[migrationDoneKey] != nil { return }
+    static func migrateFromKeychainIfNeeded(
+        account: String,
+        to url: URL,
+        readKeychain: (String) -> String?,
+        deleteKeychain: (String) -> Void
+    ) {
+        var settings = loadSettings(from: url)
+        guard settings[migrationDoneKey] == nil else { return }
+        settings[migrationDoneKey] = "true"
 
-        // Try to load from Keychain
-        if let keychainValue = loadFromKeychain(account: account),
-           !keychainValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            var updated = dict
-            updated[account] = keychainValue
-            updated[migrationDoneKey] = "true"
-            writeSettings(updated)
-            // Clean up old keychain entry
-            deleteFromKeychain(account: account)
-        } else {
-            // Mark migration as done even if nothing was in Keychain
-            var updated = dict
-            updated[migrationDoneKey] = "true"
-            writeSettings(updated)
+        guard let value = readKeychain(account),
+              !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            try? writeSettings(settings, to: url)
+            return
         }
+
+        settings[account] = value
+        // Keep the source if writing, restricting permissions, or reading back fails.
+        do {
+            try writeSettings(settings, to: url)
+        } catch {
+            return
+        }
+        guard loadSettings(from: url)[account] == value else { return }
+        deleteKeychain(account)
     }
 
     // MARK: - Legacy Keychain helpers (for migration only)

@@ -5,6 +5,7 @@ struct FreeFlowTests {
     static func main() async {
         await AppContextServiceTests.run()
         await ContextCaptureTests.run()
+        KeychainMigrationTests.run()
         await LLMAPITransportTests.run()
         TemperatureCapabilityCacheTests.run()
         ModelConfigurationTests.run()
