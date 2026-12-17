@@ -37,9 +37,30 @@ enum PostProcessingError: LocalizedError {
     }
 }
 
+enum CleanupOutcome {
+    case succeeded
+    case rawFallback
+
+    func statusMessage(isRetry: Bool) -> String {
+        switch self {
+        case .succeeded:
+            return isRetry ? "Post-processing succeeded (retried)" : "Post-processing succeeded"
+        case .rawFallback:
+            return isRetry
+                ? "Post-processing failed on retry, using raw transcript"
+                : "Post-processing failed, using raw transcript"
+        }
+    }
+}
+
 struct PostProcessingResult {
     let transcript: String
     let prompt: String
+    var rejectedPromptEcho = false
+
+    var cleanupOutcome: CleanupOutcome {
+        rejectedPromptEcho ? .rawFallback : .succeeded
+    }
 }
 
 final class PostProcessingService {
@@ -614,6 +635,22 @@ Model: \(model)
 
         guard !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw PostProcessingError.emptyOutput
+        }
+
+        // Reject copied request material before it can reach paste or processed history.
+        // Keep the raw dictation without another provider request, even with the optional
+        // instruction-execution heuristic disabled or an output language selected.
+        if TranscriptOutputSanitizer.echoesPrompt(
+            output: content,
+            rawTranscript: transcript,
+            promptParts: [systemPrompt, userMessage]
+        ) {
+            return PostProcessingResult(
+                transcript: transcript.trimmingCharacters(in: .whitespacesAndNewlines),
+                // Do not retain the assembled request in live or retried history.
+                prompt: "",
+                rejectedPromptEcho: true
+            )
         }
 
         let sanitizedTranscript = TranscriptOutputSanitizer.postProcessedTranscript(content)
