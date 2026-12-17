@@ -22,6 +22,7 @@ TEST_PRODUCTION_SOURCES = \
 	Sources/AppTextInsertionTarget.swift \
 	Sources/ConfiguredTimeout.swift \
 	Sources/ContextInferenceFailure.swift \
+	Sources/LazyAccessibilityActivation.swift \
 	Sources/LLMAPITransport.swift \
 	Sources/LLMCooldownManager.swift \
 	Sources/ModelConfiguration.swift \

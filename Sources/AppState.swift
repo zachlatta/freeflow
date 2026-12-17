@@ -393,6 +393,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
         didSet {
             UserDefaults.standard.set(isCommandModeEnabled, forKey: commandModeEnabledStorageKey)
             restartHotkeyMonitoring()
+            updateInsertionAccessibilityPreparation()
         }
     }
 
@@ -613,7 +614,11 @@ final class AppState: ObservableObject, @unchecked Sendable {
     @Published var lastTranscript: String = ""
     @Published var errorMessage: String?
     @Published var statusText: String = "Ready"
-    @Published var hasAccessibility = false
+    @Published var hasAccessibility = false {
+        didSet {
+            if !hasAccessibility { pendingEditModeActivation?.cancel() }
+        }
+    }
     @Published var hotkeyMonitoringErrorMessage: String?
     @Published var isDebugOverlayActive = false
     @Published var selectedSettingsTab: SettingsTab? = .general
@@ -667,6 +672,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
     private var activeRecordingTriggerMode: RecordingTriggerMode?
     private var activeTextInsertionTarget: AppTextInsertionTarget?
     private var insertionAccessibilityCancellable: AnyCancellable?
+    private var pendingEditModeActivation: LazyAccessibilityRequest?
     private let insertionAccessibilityQueue = DispatchQueue(label: "FreeFlow.insertion-accessibility", qos: .utility)
     private var activeOriginalFieldInsertionEnabled = false
     private var textInsertionTargetID: UUID?
@@ -1798,13 +1804,18 @@ final class AppState: ObservableObject, @unchecked Sendable {
     }
 
     private func updateInsertionAccessibilityPreparation() {
+        pendingEditModeActivation?.cancel()
         insertionAccessibilityCancellable = nil
-        guard shouldMonitorHotkeys, originalFieldInsertionEnabled else { return }
+        guard shouldMonitorHotkeys, originalFieldInsertionEnabled || isCommandModeEnabled else { return }
         insertionAccessibilityCancellable = NSWorkspace.shared.notificationCenter
             .publisher(for: NSWorkspace.didActivateApplicationNotification)
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.prepareForegroundApplicationForInsertion() }
+            .sink { [weak self] _ in
+                self?.prepareForegroundApplicationForInsertion()
+                self?.prepareForegroundApplicationForEditMode()
+            }
         prepareForegroundApplicationForInsertion()
+        prepareForegroundApplicationForEditMode()
     }
 
     /// A role query lets Electron expose its editor before the start-time snapshot, without reading text.
@@ -1817,8 +1828,25 @@ final class AppState: ObservableObject, @unchecked Sendable {
         }
     }
 
+    /// Opts Chromium/Electron into their lazy trees on activation, so the shortcut's selection read
+    /// never has to wait for the tree to build.
+    private func prepareForegroundApplicationForEditMode(matching snapshot: AppSelectionSnapshot? = nil) {
+        pendingEditModeActivation?.cancel()
+        guard shouldMonitorHotkeys, isCommandModeEnabled, AXIsProcessTrusted(),
+              let app = NSWorkspace.shared.frontmostApplication,
+              snapshot == nil || app.bundleIdentifier == snapshot?.bundleIdentifier else { return }
+        let pid = app.processIdentifier
+        guard pid > 0 else { return }
+        let request = LazyAccessibilityRequest()
+        pendingEditModeActivation = request
+        LazyAccessibilityActivation.prepare(
+            app: app, processIdentifier: pid, request: request, queue: insertionAccessibilityQueue
+        )
+    }
+
     func stopHotkeyMonitoring() {
         shouldMonitorHotkeys = false
+        pendingEditModeActivation?.cancel()
         insertionAccessibilityCancellable = nil
         hotkeyMonitoringErrorMessage = nil
         hotkeyManager.onShortcutEvent = nil
@@ -2041,6 +2069,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
         textInsertionTargetID = nil
         cancelPendingShortcutStart(resetMode: false)
         pendingSelectionSnapshot = contextService.collectSelectionSnapshot(captureInsertionTarget: originalFieldInsertionEnabled)
+        rearmLazyAccessibilityTreeIfSelectionMissing(pendingSelectionSnapshot)
         pendingManualCommandInvocation = hotkeyManager.currentPressedModifiers.contains(
             commandModeManualModifier.shortcutModifier
         )
@@ -2067,6 +2096,12 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 self.startRecording(triggerMode: pendingMode, cleanupOrigin: .shortcut(pendingMode))
             }
         }
+    }
+
+    /// An unreadable selection means the tree was not ready; re-opt in asynchronously for the next press.
+    private func rearmLazyAccessibilityTreeIfSelectionMissing(_ snapshot: AppSelectionSnapshot?) {
+        guard let snapshot, snapshot.selectedText == nil else { return }
+        prepareForegroundApplicationForEditMode(matching: snapshot)
     }
 
     private func cancelPendingShortcutStart(resetMode: Bool = true) {
