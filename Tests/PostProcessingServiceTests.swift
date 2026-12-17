@@ -26,7 +26,7 @@ enum PostProcessingServiceTests {
             let service = PostProcessingService(
                 apiKey: "synthetic-key", baseURL: "https://example.invalid/v1",
                 preferredModel: "synthetic-echo", preferredFallbackModel: "synthetic-fallback",
-                instructionExecutionGuardEnabled: false,
+                instructionExecutionGuardEnabled: role == "system",
                 transport: { request in
                     recorder.record(request.httpBody)
                     let json = try JSONSerialization.jsonObject(with: request.httpBody!) as! [String: Any]
@@ -56,9 +56,10 @@ enum PostProcessingServiceTests {
                 do {
                     let result = try await service.postProcess(
                         transcript: "  please check the build  ", context: context,
-                        customVocabulary: "", outputLanguage: "German"
+                        customVocabulary: "", outputLanguage: role == "system" ? "" : "German"
                     )
                     TestSupport.expectEqual(result.transcript, "please check the build")
+                    TestSupport.expect(result.prompt.isEmpty, "Rejected echoes must not retain the request")
                     TestSupport.expectEqual(
                         result.cleanupOutcome.statusMessage(isRetry: false),
                         "Post-processing failed, using raw transcript"

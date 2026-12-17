@@ -1881,7 +1881,7 @@ struct PromptsSettingsView: View {
                         systemTestError = "Cleanup repeated part of the request. Showing the original dictation."
                     }
                     systemTestOutput = result.transcript
-                    systemTestPrompt = result.prompt
+                    systemTestPrompt = result.prompt.isEmpty ? nil : result.prompt
                     systemTestRunning = false
                 }
             } catch {

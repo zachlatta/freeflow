@@ -642,7 +642,8 @@ Model: \(model)
         ) {
             return PostProcessingResult(
                 transcript: transcript.trimmingCharacters(in: .whitespacesAndNewlines),
-                prompt: promptForDisplay,
+                // Do not retain the assembled request in live or retried history.
+                prompt: "",
                 rejectedPromptEcho: true
             )
         }
