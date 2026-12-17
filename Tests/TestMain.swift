@@ -11,6 +11,7 @@ struct FreeFlowTests {
         ConfiguredTimeoutTests.run()
         RecordingCaptureTimingTests.run()
         RecordingTimerPreferenceTests.run()
+        SetupWindowLayoutTests.run()
         ShortcutCleanupPreferenceTests.run()
         OriginalFieldInsertionPreferenceTests.run()
         ShortcutCoreTests.run()
