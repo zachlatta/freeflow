@@ -10,6 +10,39 @@ enum TranscriptTextCoreTests {
         testPostProcessedTranscriptSanitization()
         testModeSpecificSanitization()
         testInstructionExecutionGuard()
+        testTranscriptReview()
+    }
+
+    private static func testTranscriptReview() {
+        let original = "Please do not send the report today"
+        let cleaned = "Please send the report today."
+        let review = TranscriptReview(original: original, cleaned: cleaned)
+        TestSupport.expectEqual(review.changes.count, 2)
+        if let first = review.changes.first {
+            TestSupport.expectEqual(review.text(restoring: [first]), "Please do not send the report today.")
+        }
+
+        let examples = [
+            ("", "Added"),
+            ("Removed", ""),
+            ("go go now", "go now"),
+            ("one\ttwo\nthree", "one two three"),
+            ("రేపు ఉదయం", "రేపు సాయంత్రం"),
+            ("明天见", "明天见。"),
+            ("👩🏽‍💻 test", "👩🏽‍💻 test!"),
+            ("same", "same"),
+            ("", "")
+        ]
+        for (before, after) in examples {
+            let comparison = TranscriptReview(original: before, cleaned: after)
+            TestSupport.expectEqual(comparison.text(restoring: []), after)
+            TestSupport.expectEqual(comparison.text(restoring: Set(comparison.changes)), before)
+        }
+
+        let long = String(repeating: "word ", count: 1_000)
+        let largeReview = TranscriptReview(original: long, cleaned: "short")
+        TestSupport.expectEqual(largeReview.changes, [0])
+        TestSupport.expectEqual(largeReview.text(restoring: [0]), long)
     }
 
     private static func testJSONTranscriptParsing() {
