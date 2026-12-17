@@ -22,6 +22,7 @@ struct FreeFlowTests {
         await RealtimeTranscriptFallbackTests.run()
         TranscriptionErrorPresentationCoreTests.run()
         TranscriptTextCoreTests.run()
+        TranscriptCorrectionCoreTests.run()
         AppTextInsertionCoreTests.run()
         AppTextInsertionDispatchTests.run()
         await TranscriptionServiceTests.run()
