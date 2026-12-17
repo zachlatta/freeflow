@@ -30,17 +30,19 @@ enum AppSettingsStorage {
     }
 
     static func save(_ value: String, account: String) {
-        let url = settingsFileURL
-        var dict = loadSettings(from: url)
-        dict[account] = value
-        try? writeSettings(dict, to: url)
+        set(value, account: account, in: settingsFileURL)
     }
 
     static func delete(account: String) {
-        let url = settingsFileURL
-        var dict = loadSettings(from: url)
-        dict.removeValue(forKey: account)
-        try? writeSettings(dict, to: url)
+        set(nil, account: account, in: settingsFileURL)
+    }
+
+    static func set(_ value: String?, account: String, in url: URL) {
+        var settings = loadSettings(from: url)
+        settings[account] = value
+        // Commit an explicit replacement or removal and its migration decision atomically.
+        if account == legacyAccount { settings[migrationDoneKey] = "true" }
+        try? writeSettings(settings, to: url)
     }
 
     // MARK: - File I/O
@@ -66,6 +68,9 @@ enum AppSettingsStorage {
 
     // MARK: - One-time migration from Keychain
 
+    // Only the primary API key was stored in Keychain. Other settings must never
+    // finish a pending migration or initiate their own Keychain lookup.
+    static let legacyAccount = "groq_api_key"
     private static let migrationDoneKey = "keychain_migration_done"
 
     static func migrateFromKeychainIfNeeded(
@@ -74,8 +79,9 @@ enum AppSettingsStorage {
         readKeychain: (String) -> String?,
         deleteKeychain: (String) -> Void
     ) {
+        guard account == legacyAccount else { return }
         var settings = loadSettings(from: url)
-        guard settings[migrationDoneKey] == nil else { return }
+        guard settings[migrationDoneKey] == nil, settings[account] == nil else { return }
         settings[migrationDoneKey] = "true"
 
         guard let value = readKeychain(account),
