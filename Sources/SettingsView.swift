@@ -1123,6 +1123,17 @@ struct GeneralSettingsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 8) {
+                Toggle("Double-tap Hold to Talk to lock recording", isOn: $appState.doubleTapToToggleEnabled)
+                    .disabled(!appState.hasEnabledHoldShortcut)
+
+                Text("Keeps recording after you release, as if you had used Tap to Toggle. Press the shortcut again to stop. A single quick tap takes 0.3 seconds longer to stop.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 
@@ -1306,13 +1317,38 @@ struct GeneralSettingsView: View {
 
             Toggle("Preserve exact wording", isOn: $appState.preserveExactWording)
 
-            Text("When on, \(AppName.displayName) skips the LLM cleanup step and pastes the transcript verbatim — filler words, informal phrasing, and explicit language are all preserved. Voice macros and Edit Mode still run.")
+            Text("The default for dictation; each shortcut can override it below. When on, \(AppName.displayName) skips the LLM cleanup step and pastes the transcript verbatim — filler words, informal phrasing, and explicit language are all preserved. Voice macros and Edit Mode still run.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
             Text("If Output Language is set, the transcript is still translated into that language, but the translation is literal: no rewording, no filler removal, no reformatting.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Shortcut overrides")
+                    .font(.caption.weight(.semibold))
+
+                Picker("Hold to Talk", selection: $appState.holdShortcutCleanupPreference) {
+                    Text("Use global setting").tag(ShortcutCleanupPreference.inherit)
+                    Text("Preserve exact wording").tag(ShortcutCleanupPreference.preserveExactWording)
+                    Text("Cleanup").tag(ShortcutCleanupPreference.cleanup)
+                }
+                .pickerStyle(.menu)
+
+                Picker("Tap to Toggle", selection: $appState.toggleShortcutCleanupPreference) {
+                    Text("Use global setting").tag(ShortcutCleanupPreference.inherit)
+                    Text("Preserve exact wording").tag(ShortcutCleanupPreference.preserveExactWording)
+                    Text("Cleanup").tag(ShortcutCleanupPreference.cleanup)
+                }
+                .pickerStyle(.menu)
+
+                Text("Use global setting follows Preserve exact wording above. Cleanup applies your rewording prompt. Each recording keeps its starting choice, even when switching from hold to toggle. Menu-bar recordings use the global setting.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
         }
     }
 
@@ -1380,9 +1416,33 @@ struct GeneralSettingsView: View {
                     )
                 }
             }
+
+            if #available(macOS 26, *) {
+                Toggle("Keep AirPods mic ready", isOn: $appState.keepBluetoothMicReady)
+                if appState.keepBluetoothMicReady || appState.bluetoothMicStatus == .releasing {
+                    Text(bluetoothMicStatusText)
+                        .font(.caption.weight(.medium))
+                }
+                Text("For faster starts, use the same supported headset for input and output. FreeFlow keeps the Bluetooth connection open without recording between dictations. This can affect playback and battery life.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
         .onAppear {
             appState.refreshAvailableMicrophones()
+        }
+    }
+
+    private var bluetoothMicStatusText: String {
+        switch appState.bluetoothMicStatus {
+        case .inactive: return "Waiting for a headset."
+        case .releasing: return "Waiting to restore headset playback."
+        case .needsPermission: return "Microphone permission is required."
+        case .unavailable: return "No matching headset with stereo microphone support."
+        case .busy: return "Waiting for the headset to be idle."
+        case .preparing: return "Preparing the microphone…"
+        case .ready: return "Microphone ready at 48 kHz."
+        case .failed: return "Warmup unavailable. Normal dictation still works."
         }
     }
 
@@ -1655,7 +1715,7 @@ struct PromptsSettingsView: View {
             && appState.customSystemPromptLastModified < PostProcessingService.defaultSystemPromptDate
 
         return VStack(alignment: .leading, spacing: 10) {
-            Text("Controls how raw transcriptions are cleaned up.")
+            Text("Controls how raw transcriptions are cleaned up. Even with a custom prompt, an EMPTY reply for a long dictation can trigger a retry or paste the original text.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
@@ -1864,8 +1924,11 @@ struct PromptsSettingsView: View {
                     customSystemPrompt: customPrompt
                 )
                 await MainActor.run {
+                    if result.rejectedPromptEcho {
+                        systemTestError = "Cleanup repeated part of the request. Showing the original dictation."
+                    }
                     systemTestOutput = result.transcript
-                    systemTestPrompt = result.prompt
+                    systemTestPrompt = result.prompt.isEmpty ? nil : result.prompt
                     systemTestRunning = false
                 }
             } catch {

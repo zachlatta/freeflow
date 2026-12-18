@@ -2,6 +2,7 @@ import Foundation
 
 enum PostProcessingServiceTests {
     static func run() {
+        testPromptEchoFallsBackToRawDictation()
         testAutoDetectAndEnglishLeavePromptUnchanged()
         testSelectedLanguageIsNamed()
         testOutputLanguageTakesPrecedence()
@@ -10,9 +11,75 @@ enum PostProcessingServiceTests {
         testEnglishRequestIsUnchanged()
         testEmptyLatestContextStillProcessesCleanupAndCommand()
         testFallbackRefreshesContextForCleanupAndCommand()
+        testEmptySentinelForSubstantiveSpeechFallsBack()
+        testEmptySentinelFromBothModelsKeepsRawTranscript()
+        testEmptySentinelForShortSpeechIsTrusted()
     }
 
     private static let directive = "The dictation is primarily in Russian"
+
+    private static func testPromptEchoFallsBackToRawDictation() {
+        let ordinary = PostProcessingResult(transcript: "Synthetic result", prompt: "")
+        TestSupport.expectEqual(ordinary.cleanupOutcome.statusMessage(isRetry: false), "Post-processing succeeded")
+        TestSupport.expectEqual(ordinary.cleanupOutcome.statusMessage(isRetry: true), "Post-processing succeeded (retried)")
+
+        let syntheticContext = "Synthetic terminal context describes an invented build failure with twelve distinct diagnostic details today."
+        for role in ["system", "user", "context", "partial"] {
+            let recorder = RequestRecorder()
+            let service = PostProcessingService(
+                apiKey: "synthetic-key", baseURL: "https://example.invalid/v1",
+                preferredModel: "synthetic-echo", preferredFallbackModel: "synthetic-fallback",
+                instructionExecutionGuardEnabled: role == "system",
+                transport: { request in
+                    recorder.record(request.httpBody)
+                    let json = try JSONSerialization.jsonObject(with: request.httpBody!) as! [String: Any]
+                    let messages = json["messages"] as! [[String: String]]
+                    let echo: String
+                    if role == "context" {
+                        echo = syntheticContext
+                    } else if role == "partial" {
+                        echo = "Please check the build. " + syntheticContext
+                    } else {
+                        echo = messages.first { $0["role"] == role }!["content"]!
+                    }
+                    let data = try JSONSerialization.data(withJSONObject: [
+                        "choices": [["message": ["content": echo]]]
+                    ])
+                    return (data, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+                }
+            )
+            let context = AppContext(
+                appName: nil, bundleIdentifier: nil, windowTitle: nil, selectedText: nil,
+                currentActivity: syntheticContext,
+                contextSystemPrompt: nil, contextPrompt: nil, screenshotDataURL: nil,
+                screenshotMimeType: nil, screenshotError: nil
+            )
+            let done = DispatchSemaphore(value: 0)
+            Task {
+                do {
+                    let result = try await service.postProcess(
+                        transcript: "  please check the build  ", context: context,
+                        customVocabulary: "", outputLanguage: role == "system" ? "" : "German"
+                    )
+                    TestSupport.expectEqual(result.transcript, "please check the build")
+                    TestSupport.expect(result.prompt.isEmpty, "Rejected echoes must not retain the request")
+                    TestSupport.expectEqual(
+                        result.cleanupOutcome.statusMessage(isRetry: false),
+                        "Post-processing failed, using raw transcript"
+                    )
+                    TestSupport.expectEqual(
+                        result.cleanupOutcome.statusMessage(isRetry: true),
+                        "Post-processing failed on retry, using raw transcript"
+                    )
+                } catch {
+                    TestSupport.expect(false, "Synthetic echo should safely return raw dictation")
+                }
+                done.signal()
+            }
+            done.wait()
+            TestSupport.expectEqual(recorder.captured.count, 1)
+        }
+    }
 
     private static func testAutoDetectAndEnglishLeavePromptUnchanged() {
         for language in ["", "  ", "English"] {
@@ -142,6 +209,31 @@ enum PostProcessingServiceTests {
         )
     }
 
+    private static let substantiveTranscript = String(
+        repeating: "Synthetic long dictation about planning the next research step. ", count: 2
+    )
+
+    private static func testEmptySentinelForSubstantiveSpeechFallsBack() {
+        let run = runCleanup(transcript: substantiveTranscript) { model in
+            model == "synthetic-primary" ? "EMPTY" : "Synthetic cleaned text."
+        }
+        TestSupport.expectEqual(run.result?.transcript, "Synthetic cleaned text.")
+        TestSupport.expectEqual(run.requests.map(\.model), ["synthetic-primary", "synthetic-fallback"])
+    }
+
+    private static func testEmptySentinelFromBothModelsKeepsRawTranscript() {
+        // A thrown error makes the caller insert the raw transcript.
+        let run = runCleanup(transcript: substantiveTranscript) { _ in "EMPTY" }
+        TestSupport.expect(run.result == nil, "Cleanup must fail instead of returning an empty transcript")
+        TestSupport.expectEqual(run.requests.map(\.model), ["synthetic-primary", "synthetic-fallback"])
+    }
+
+    private static func testEmptySentinelForShortSpeechIsTrusted() {
+        let run = runCleanup(transcript: "Um, uh.") { _ in "EMPTY" }
+        TestSupport.expectEqual(run.result?.transcript, "")
+        TestSupport.expectEqual(run.requests.map(\.model), ["synthetic-primary"])
+    }
+
     // MARK: - Request capture
 
     private struct CapturedRequest {
@@ -240,6 +332,22 @@ enum PostProcessingServiceTests {
                 context: makeContext(summary: "Stale snapshot"),
                 customVocabulary: "",
                 contextSummaryProvider: contextSummaryProvider
+            )
+        }
+        return ProcessingRun(result: result, requests: recorder.captured)
+    }
+
+    private static func runCleanup(
+        transcript: String,
+        reply: @escaping @Sendable (String) -> String
+    ) -> ProcessingRun {
+        let recorder = RequestRecorder()
+        let service = makeService(recorder: recorder, reply: reply)
+        let result = runService {
+            try await service.postProcess(
+                transcript: transcript,
+                context: makeContext(),
+                customVocabulary: ""
             )
         }
         return ProcessingRun(result: result, requests: recorder.captured)

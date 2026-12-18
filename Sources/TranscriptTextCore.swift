@@ -1,10 +1,4 @@
 import Foundation
-import os.log
-
-private let transcriptTextLog = OSLog(
-    subsystem: "com.zachlatta.freeflow",
-    category: "Transcription"
-)
 
 enum TranscriptionResponseParsingError: Error, Equatable {
     case invalidResponse
@@ -12,8 +6,7 @@ enum TranscriptionResponseParsingError: Error, Equatable {
 
 enum TranscriptionResponseParser {
     // Whisper can emit these stock phrases for silence or background noise.
-    // Only suppress them when segment metadata independently reports a high
-    // probability of no speech, which protects genuine short dictations.
+    // Suppress only whole responses with no-speech evidence in every segment.
     private static let hallucinationPhrases: Set<String> = [
         "thank you",
         "thank you for watching",
@@ -44,6 +37,7 @@ enum TranscriptionResponseParser {
             if isHallucination(text: text, json: json) {
                 return ""
             }
+            // Segment boundaries can split a sentence. Keep mixed speech intact.
             return text
         }
 
@@ -63,34 +57,149 @@ enum TranscriptionResponseParser {
         let normalized = text
             .lowercased()
             .trimmingCharacters(in: CharacterSet.punctuationCharacters.union(.whitespacesAndNewlines))
-        guard hallucinationPhrases.contains(normalized) else {
+        guard hallucinationPhrases.contains(normalized)
+            || SubtitleCreditMatcher.isSubtitleCredit(text) else {
             return false
         }
 
-        guard let segments = json["segments"] as? [[String: Any]] else {
-            os_log(
-                .info,
-                log: transcriptTextLog,
-                "Skipping hallucination filter for '%{public}@': provider response has no segments/no_speech metadata",
-                normalized
-            )
+        guard let segments = json["segments"] as? [[String: Any]], !segments.isEmpty else {
             return false
         }
+        return segments.allSatisfy { segment in
+            // JSON booleans also bridge to NSNumber, so reject them explicitly.
+            guard let value = segment["no_speech_prob"] as? NSNumber,
+                  CFGetTypeID(value) != CFBooleanGetTypeID() else {
+                return false
+            }
+            return (hallucinationNoSpeechThreshold...1.0).contains(value.doubleValue)
+        }
+    }
+}
 
-        guard let noSpeechProb = segments.first?["no_speech_prob"] as? Double else {
-            os_log(
-                .info,
-                log: transcriptTextLog,
-                "Skipping hallucination filter for '%{public}@': provider response omitted no_speech_prob",
-                normalized
-            )
+// Whisper is trained on subtitled video, so on silence it can emit the
+// subtitle-credit line of whatever language it guessed. Matching is
+// deliberately exact: after normalization the *entire* text must equal one of
+// these curated credit lines (optionally followed by a year). Merely
+// mentioning subtitles, captions, or Amara never matches.
+enum SubtitleCreditMatcher {
+    private static let knownCredits: [String] = [
+        // English
+        "Subtitles by the Amara.org community",
+        "Subtitles made by the community of Amara.org",
+        "Subtitles created by the Amara.org community",
+        // German
+        "Untertitel im Auftrag des ZDF",
+        "Untertitel im Auftrag des ZDF für funk",
+        "Untertitelung im Auftrag des ZDF",
+        "Untertitelung im Auftrag des ZDF für funk",
+        "Untertitelung des ZDF",
+        "Untertitelung des ZDF für funk",
+        "Untertitel der Amara.org-Community",
+        "Untertitelung aufgrund der Amara.org-Community",
+        // French
+        "Sous-titres réalisés par la communauté d'Amara.org",
+        "Sous-titres réalisés para la communauté d'Amara.org",
+        "Sous-titrage Société Radio-Canada",
+        "Sous-titrage ST' 501",
+        // Spanish
+        "Subtítulos realizados por la comunidad de Amara.org",
+        "Subtítulos por la comunidad de Amara.org",
+        "Subtitulado por la comunidad de Amara.org",
+        // Italian
+        "Sottotitoli creati dalla comunità Amara.org",
+        "Sottotitoli e revisione a cura di QTSS",
+        "Sottotitoli a cura di QTSS",
+        // Portuguese
+        "Legendas pela comunidade Amara.org",
+        "Legendas pela comunidade de Amara.org",
+        // Dutch
+        "Ondertitels ingediend door de Amara.org gemeenschap",
+        "Ondertiteld door de Amara.org gemeenschap",
+        "Ondertiteling door de Amara.org gemeenschap",
+        // Polish
+        "Napisy stworzone przez społeczność Amara.org",
+        "Napisy wykonane przez społeczność Amara.org",
+        // Norwegian / Danish
+        "Undertekster av Ai-Media",
+        "Undertekster af Ai-Media",
+        // Turkish
+        "Altyazı M.K.",
+        // Russian
+        "Субтитры сделал DimaTorzok",
+        "Субтитры создавал DimaTorzok",
+        "Субтитры подготовлены сообществом Amara.org",
+        "Редактор субтитров А.Синецкая Корректор А.Егорова",
+        // Chinese
+        "字幕by索兰娅",
+        "字幕由Amara.org社区提供",
+        "字幕志愿者 杨茜茜",
+        // Arabic
+        "ترجمة نانسي قنقر"
+    ]
+
+    private static let normalizedCredits: Set<String> = Set(knownCredits.map(normalize))
+
+    static func isSubtitleCredit(_ text: String) -> Bool {
+        let normalized = normalize(text)
+        guard !normalized.isEmpty else { return false }
+        if normalizedCredits.contains(normalized) {
+            return true
+        }
+        // Allow a single trailing year, e.g. "Untertitel im Auftrag des ZDF, 2017".
+        guard let lastSpace = normalized.lastIndex(of: " ") else { return false }
+        let tail = normalized[normalized.index(after: lastSpace)...]
+        guard tail.count == 4,
+              tail.allSatisfy({ $0.isASCII && $0.isNumber }),
+              tail.hasPrefix("19") || tail.hasPrefix("20") else {
             return false
         }
-        return noSpeechProb >= hallucinationNoSpeechThreshold
+        return normalizedCredits.contains(String(normalized[..<lastSpace]))
+    }
+
+    // Case-, diacritic-, and width-insensitive; every run of punctuation,
+    // symbols, or whitespace collapses to a single space.
+    static func normalize(_ text: String) -> String {
+        let folded = text
+            .folding(
+                options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive],
+                locale: Locale(identifier: "en_US_POSIX")
+            )
+            .precomposedStringWithCanonicalMapping
+        var result = ""
+        var pendingSpace = false
+        for character in folded {
+            if character.isLetter || character.isNumber {
+                if pendingSpace && !result.isEmpty {
+                    result.append(" ")
+                }
+                pendingSpace = false
+                result.append(character)
+            } else {
+                pendingSpace = true
+            }
+        }
+        return result
     }
 }
 
 enum TranscriptOutputSanitizer {
+    /// Conservative copied-passage guard, not a detector for paraphrased context leaks.
+    /// Ignore passages also present in the dictation: users may dictate prompt-like prose.
+    static func echoesPrompt(output: String, rawTranscript: String, promptParts: [String]) -> Bool {
+        func words(_ value: String) -> [String] {
+            value.lowercased().split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        }
+        func passages(_ value: String) -> Set<String> {
+            let tokens = words(value)
+            let width = 12
+            guard tokens.count >= width else { return [] }
+            return Set((0...(tokens.count - width)).map { tokens[$0..<($0 + width)].joined(separator: " ") })
+        }
+        let unspoken = passages(output).subtracting(passages(rawTranscript))
+        guard !unspoken.isEmpty else { return false }
+        return promptParts.contains { !unspoken.isDisjoint(with: passages($0)) }
+    }
+
     // Verbatim translation deliberately preserves the cleanup prompt's EMPTY
     // sentinel because "empty" can be legitimate translated speech here.
     static func verbatimTranslation(_ value: String) -> String {
@@ -119,6 +228,15 @@ enum TranscriptOutputSanitizer {
         }
 
         return result
+    }
+
+    // EMPTY is meant for silence, filler, or a lone ASR hallucination. Models can
+    // still return it for long, real dictations, which would silently discard the
+    // whole transcript, so an EMPTY reply to this much speech is not trusted.
+    static let minimumCharactersToDistrustEmptyCleanup = 60
+
+    static func shouldDistrustEmptyCleanup(rawTranscript: String) -> Bool {
+        rawTranscript.filter { $0.isLetter || $0.isNumber }.count >= minimumCharactersToDistrustEmptyCleanup
     }
 
     static func commandModeTranscript(_ value: String) -> String {

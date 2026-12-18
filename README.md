@@ -35,11 +35,17 @@ FreeFlow is a free Mac dictation app inspired by [Wispr Flow](https://wisprflow.
 
 ## Features
 
-- **Custom shortcuts:** Customize both hold-to-talk and toggle dictation shortcuts. If your toggle shortcut extends your hold shortcut, you can start in hold mode and press the extra modifier keys to latch into tap mode without stopping the recording.
+- **Custom shortcuts:** Customize both hold-to-talk and toggle dictation shortcuts. If your toggle shortcut extends your hold shortcut, you can start in hold mode and press the extra modifier keys to latch into tap mode without stopping the recording. You can also turn on double-tapping the hold shortcut to lock recording, then press it again to stop. Each shortcut can inherit the global Preserve exact wording setting or override it with exact wording or cleanup. The choice is fixed when recording starts; Output Language and Edit Mode retain their existing behavior.
 - **Context-aware cleanup:** FreeFlow can read nearby app context so names, terms, and phrases are spelled correctly when you dictate into email, terminals, docs, and other apps.
 - **Original-field insertion (opt in):** Enable **Insert into the original field** in Settings → General → Text insertion to keep dictation tied to its starting field when switching windows. This is off by default and applies to new dictations; otherwise dictation pastes into the currently focused field. Changed or unavailable fields and unconfirmed writes leave the transcript available through Paste Again rather than risking a misplaced or duplicate paste. Paste fallback, or Enter when an editor loses background focus, may briefly activate the original app before restoring your previous focus.
 - **Custom vocabulary:** Add names, jargon, and project-specific words that FreeFlow should preserve during cleanup.
 - **OpenAI-compatible providers:** Use Groq by default, or configure a custom model and API URL in settings.
+
+## Faster AirPods startup
+
+On macOS 26 or later, select the same supported AirPods for input and output, then enable **Settings → General → Microphone → Keep AirPods mic ready**. This is off by default and requires existing microphone permission. Pause playback briefly so FreeFlow can request a 48 kHz stereo connection. FreeFlow leaves a connection already in use by a call or another utility alone.
+
+Between dictations, FreeFlow keeps the Bluetooth link open with the audio stream disabled. This can increase battery use, affect playback, and cause macOS to show microphone activity. Turning the setting off stops the idle microphone. FreeFlow waits for calls and playback to finish before restoring the Bluetooth mode. Restoration on quit is best effort. A busy headset, a pending Bluetooth switch, or a driver error can prevent FreeFlow from confirming the reset before exit. Unsupported routes still use normal dictation. The optional stereo switch relies on undocumented Bluetooth properties that may change with macOS. See [Airband attribution](ThirdPartyNotices.md).
 
 ## Edit Mode
 
