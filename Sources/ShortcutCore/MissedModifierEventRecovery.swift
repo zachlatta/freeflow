@@ -23,7 +23,8 @@ struct MissedModifierEventRecovery {
     private var tapSeenEvents: [SeenEvent] = []
     private(set) var pressedModifierKeyCodes: Set<UInt16> = []
     /// Families that were held when monitoring started without a known side.
-    /// Their transitions are ambiguous until the whole family is released.
+    /// Their transitions are ambiguous until the whole family is released,
+    /// except for keys of the family that are known to be down.
     private(set) var unsyncedModifiers: ShortcutModifiers = []
 
     /// Seeds the held state when monitoring starts, because flagsChanged
@@ -54,13 +55,30 @@ struct MissedModifierEventRecovery {
         }
     }
 
-    mutating func recordTapModifierChange(timestamp: UInt64, keyCode: UInt16, isDown: Bool) {
+    /// Records a modifier change the event tap handled.
+    ///
+    /// - Parameter activeModifiers: The device-independent modifiers active
+    ///   after the event, when known. A released family ends its unsynced
+    ///   state.
+    mutating func recordTapModifierChange(
+        timestamp: UInt64,
+        keyCode: UInt16,
+        isDown: Bool,
+        activeModifiers: ShortcutModifiers? = nil
+    ) {
         guard ShortcutBinding.modifierKeyCodes.contains(keyCode) else { return }
         tapSeenEvents.append(SeenEvent(timestamp: timestamp, keyCode: keyCode))
         if tapSeenEvents.count > Self.seenEventCapacity {
             tapSeenEvents.removeFirst(tapSeenEvents.count - Self.seenEventCapacity)
         }
         updatePressedState(keyCode: keyCode, isDown: isDown)
+
+        if let activeModifiers = activeModifiers,
+           let modifier = ShortcutBinding.modifier(forKeyCode: keyCode),
+           unsyncedModifiers.contains(modifier),
+           !activeModifiers.contains(modifier) {
+            markFamilyReleased(modifier)
+        }
     }
 
     /// Returns the modifier change for a monitored flagsChanged event, or nil
@@ -81,19 +99,30 @@ struct MissedModifierEventRecovery {
         let event = SeenEvent(timestamp: timestamp, keyCode: keyCode)
         if let index = tapSeenEvents.firstIndex(of: event) {
             tapSeenEvents.remove(at: index)
+            // The tap already reported this change. A released family still
+            // ends the unsynced state, so later missed presses are reported.
+            if unsyncedModifiers.contains(modifier), !activeModifiers.contains(modifier) {
+                markFamilyReleased(modifier)
+            }
             return nil
         }
 
         if unsyncedModifiers.contains(modifier) {
             // A key of this family was held before monitoring started and its
             // side is unknown, so a change could be a press or a release.
-            // Wait until the whole family is up, then report this key up.
-            guard !activeModifiers.contains(modifier) else { return nil }
-            unsyncedModifiers.remove(modifier)
-            pressedModifierKeyCodes = pressedModifierKeyCodes.filter {
-                ShortcutBinding.modifier(forKeyCode: $0) != modifier
+            if !activeModifiers.contains(modifier) {
+                // The whole family is up, so report this key up.
+                markFamilyReleased(modifier)
+                return .modifierChanged(keyCode: keyCode, isDown: false)
             }
-            return .modifierChanged(keyCode: keyCode, isDown: false)
+            // A key known to be down, for example one the tap saw go down,
+            // can only be released, even while the key held at start keeps
+            // the family flag set.
+            if pressedModifierKeyCodes.contains(keyCode) {
+                pressedModifierKeyCodes.remove(keyCode)
+                return .modifierChanged(keyCode: keyCode, isDown: false)
+            }
+            return nil
         }
 
         // Without device flags, a set family flag means this key went down,
@@ -108,6 +137,13 @@ struct MissedModifierEventRecovery {
         tapSeenEvents.removeAll()
         pressedModifierKeyCodes.removeAll()
         unsyncedModifiers = []
+    }
+
+    private mutating func markFamilyReleased(_ modifier: ShortcutModifiers) {
+        unsyncedModifiers.remove(modifier)
+        pressedModifierKeyCodes = pressedModifierKeyCodes.filter {
+            ShortcutBinding.modifier(forKeyCode: $0) != modifier
+        }
     }
 
     private mutating func updatePressedState(keyCode: UInt16, isDown: Bool) {

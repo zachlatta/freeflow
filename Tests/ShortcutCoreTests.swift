@@ -27,6 +27,8 @@ enum ShortcutCoreTests {
         testMissedModifierRecoveryTracksSidesWithoutDeviceFlags()
         testMissedModifierRecoveryTogglesModifierChord()
         testMissedModifierRecoverySyncsFamilyHeldAtStart()
+        testMissedModifierRecoveryReleasesTapSeenSideOfUnsyncedFamily()
+        testMissedModifierRecoverySyncsFamilyFromTapSeenRelease()
     }
 
     private static func testBareFnHoldLifecycle() {
@@ -560,6 +562,88 @@ enum ShortcutCoreTests {
             .modifierChanged(keyCode: 58, isDown: false),
         ])
         TestSupport.expectEqual(seeded.pressedModifierKeyCodes, [])
+    }
+
+    private static func testMissedModifierRecoveryReleasesTapSeenSideOfUnsyncedFamily() {
+        // Left Option held when monitoring starts, side unknown. The tap sees
+        // Right Option go down but misses its release.
+        let configuration = ShortcutConfiguration(
+            hold: ShortcutPreset.rightOption.binding,
+            toggle: .disabled
+        )
+        var recovery = MissedModifierEventRecovery()
+        recovery.seed(pressedKeyCodes: [], activeModifiers: [.option])
+        var state = ShortcutInputState()
+        var emitted: [ShortcutEvent] = []
+
+        recovery.recordTapModifierChange(timestamp: 1, keyCode: 61, isDown: true, activeModifiers: [.option])
+        let tapResult = ShortcutMatcher.reduce(
+            state: state,
+            event: .modifierChanged(keyCode: 61, isDown: true),
+            configuration: configuration
+        )
+        state = tapResult.state
+        emitted.append(contentsOf: tapResult.emittedEvents)
+
+        let monitoredEvents: [(UInt64, UInt16, ShortcutModifiers)] = [
+            (1, 61, [.option]),
+            (2, 61, [.option]),
+            (3, 58, []),
+        ]
+        var changes: [ShortcutInputEvent?] = []
+        for monitored in monitoredEvents {
+            let change = recovery.modifierChangeForMonitoredEvent(
+                timestamp: monitored.0,
+                keyCode: monitored.1,
+                activeModifiers: monitored.2
+            )
+            changes.append(change)
+            guard let input = change else { continue }
+            let result = ShortcutMatcher.reduce(state: state, event: input, configuration: configuration)
+            state = result.state
+            emitted.append(contentsOf: result.emittedEvents)
+        }
+
+        TestSupport.expectEqual(changes, [
+            nil,
+            .modifierChanged(keyCode: 61, isDown: false),
+            .modifierChanged(keyCode: 58, isDown: false),
+        ])
+        TestSupport.expectEqual(emitted, [.holdActivated, .holdDeactivated])
+        TestSupport.expectEqual(state.holdIsActive, false)
+        TestSupport.expectEqual(state.pressedModifierKeyCodes, [])
+        TestSupport.expectEqual(recovery.pressedModifierKeyCodes, [])
+        TestSupport.expectEqual(recovery.unsyncedModifiers, [])
+    }
+
+    private static func testMissedModifierRecoverySyncsFamilyFromTapSeenRelease() {
+        // Option held when monitoring starts, side unknown. The tap sees the
+        // final Option release, then misses the next Right Option press.
+        var deduplicated = MissedModifierEventRecovery()
+        deduplicated.seed(pressedKeyCodes: [], activeModifiers: [.option])
+        deduplicated.recordTapModifierChange(timestamp: 1, keyCode: 58, isDown: false)
+        let deduplicatedChanges = [
+            deduplicated.modifierChangeForMonitoredEvent(timestamp: 1, keyCode: 58, activeModifiers: []),
+            deduplicated.modifierChangeForMonitoredEvent(timestamp: 2, keyCode: 61, activeModifiers: [.option]),
+            deduplicated.modifierChangeForMonitoredEvent(timestamp: 3, keyCode: 61, activeModifiers: []),
+        ]
+        TestSupport.expectEqual(deduplicatedChanges, [
+            nil,
+            .modifierChanged(keyCode: 61, isDown: true),
+            .modifierChanged(keyCode: 61, isDown: false),
+        ])
+        TestSupport.expectEqual(deduplicated.unsyncedModifiers, [])
+
+        // The tap's own flags end the unsynced state, even before the
+        // monitored copy arrives.
+        var tapSynced = MissedModifierEventRecovery()
+        tapSynced.seed(pressedKeyCodes: [], activeModifiers: [.option])
+        tapSynced.recordTapModifierChange(timestamp: 1, keyCode: 58, isDown: false, activeModifiers: [])
+        TestSupport.expectEqual(tapSynced.unsyncedModifiers, [])
+        TestSupport.expectEqual(
+            tapSynced.modifierChangeForMonitoredEvent(timestamp: 2, keyCode: 61, activeModifiers: [.option]),
+            .modifierChanged(keyCode: 61, isDown: true)
+        )
     }
 
     private static func testMissedModifierRecoveryTogglesModifierChord() {

@@ -202,7 +202,8 @@ final class GlobalShortcutBackend {
         missedModifierRecovery.recordTapModifierChange(
             timestamp: timestamp,
             keyCode: event.keyCode,
-            isDown: isDown
+            isDown: isDown,
+            activeModifiers: ShortcutModifiers(eventFlags: event.modifierFlags)
         )
 
         return onInputEvent?(.modifierChanged(keyCode: event.keyCode, isDown: isDown)) == .consume
