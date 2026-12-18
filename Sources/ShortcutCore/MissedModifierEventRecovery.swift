@@ -30,11 +30,17 @@ struct MissedModifierEventRecovery {
     /// Seeds the held state when monitoring starts, because flagsChanged
     /// events never report keys that were already down.
     ///
+    /// Fn is never seeded. macOS also sets the function flag while an arrow,
+    /// F-key, or navigation key is held, so the flag is no evidence that Fn
+    /// is down. A false Fn seed would turn the next missed Fn press into a
+    /// release. An Fn key that really was held reports only its release.
+    ///
     /// - Parameters:
     ///   - pressedKeyCodes: Side-specific modifier keys known to be down.
     ///   - activeModifiers: The device-independent modifiers active now.
     mutating func seed(pressedKeyCodes: Set<UInt16>, activeModifiers: ShortcutModifiers) {
         reset()
+        let activeModifiers = activeModifiers.subtracting(.function)
         var knownModifiers: ShortcutModifiers = []
         for keyCode in pressedKeyCodes {
             guard ShortcutBinding.modifierKeyCodes.contains(keyCode),

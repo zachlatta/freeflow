@@ -29,6 +29,7 @@ enum ShortcutCoreTests {
         testMissedModifierRecoverySyncsFamilyHeldAtStart()
         testMissedModifierRecoveryReleasesTapSeenSideOfUnsyncedFamily()
         testMissedModifierRecoverySyncsFamilyFromTapSeenRelease()
+        testMissedModifierRecoveryIgnoresFunctionFlagAtStart()
     }
 
     private static func testBareFnHoldLifecycle() {
@@ -644,6 +645,44 @@ enum ShortcutCoreTests {
             tapSynced.modifierChangeForMonitoredEvent(timestamp: 2, keyCode: 61, activeModifiers: [.option]),
             .modifierChanged(keyCode: 61, isDown: true)
         )
+    }
+
+    private static func testMissedModifierRecoveryIgnoresFunctionFlagAtStart() {
+        // An arrow key is held when monitoring starts, so the function flag
+        // is set without Fn being down. The tap then misses an Fn press.
+        let configuration = ShortcutConfiguration(hold: .defaultHold, toggle: .disabled)
+        var recovery = MissedModifierEventRecovery()
+        recovery.seed(pressedKeyCodes: [63], activeModifiers: [.function])
+        TestSupport.expectEqual(recovery.pressedModifierKeyCodes, [])
+        TestSupport.expectEqual(recovery.unsyncedModifiers, [])
+
+        var state = ShortcutInputState()
+        var emitted: [ShortcutEvent] = []
+        let monitoredEvents: [(UInt64, ShortcutModifiers)] = [
+            (1, [.function]),
+            (2, []),
+        ]
+        var changes: [ShortcutInputEvent?] = []
+        for monitored in monitoredEvents {
+            let change = recovery.modifierChangeForMonitoredEvent(
+                timestamp: monitored.0,
+                keyCode: 63,
+                activeModifiers: monitored.1
+            )
+            changes.append(change)
+            guard let input = change else { continue }
+            let result = ShortcutMatcher.reduce(state: state, event: input, configuration: configuration)
+            state = result.state
+            emitted.append(contentsOf: result.emittedEvents)
+        }
+
+        TestSupport.expectEqual(changes, [
+            .modifierChanged(keyCode: 63, isDown: true),
+            .modifierChanged(keyCode: 63, isDown: false),
+        ])
+        TestSupport.expectEqual(emitted, [.holdActivated, .holdDeactivated])
+        TestSupport.expectEqual(state.holdIsActive, false)
+        TestSupport.expectEqual(recovery.pressedModifierKeyCodes, [])
     }
 
     private static func testMissedModifierRecoveryTogglesModifierChord() {
