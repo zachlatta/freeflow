@@ -643,42 +643,39 @@ final class AudioRecorder: NSObject, ObservableObject, AVCaptureAudioDataOutputS
         captureTiming.withLock { $0.prepare() }
     }
 
+    func isCurrentRecordingAttempt(_ generation: UInt64) -> Bool {
+        captureTiming.withLock { $0.isCurrent(generation: generation) }
+    }
+
     func startRecording(deviceUID: String? = nil, timingGeneration: UInt64? = nil) throws {
         let timingGeneration = timingGeneration ?? prepareRecordingTiming()
         let t0 = CFAbsoluteTimeGetCurrent()
-        recordingStartTime = t0
-        _bufferCount.withLock { $0 = 0 }
-        failureReported = false
-        liveLevelNormalizerLock.withLock { $0.reset() }
-
         os_log(.info, log: recordingLog, "startRecording() entered")
 
         let tempDir = FileManager.default.temporaryDirectory
         let outputURL = tempDir.appendingPathComponent(UUID().uuidString + ".wav")
 
-        do {
-            try sessionQueue.sync {
-                // The shortcut can be canceled before background setup reaches this queue.
-                guard self.captureTiming.withLock({ $0.isCurrent(generation: timingGeneration) }) else { return }
+        try sessionQueue.sync {
+            // A late start must not reset the replacement recording's state.
+            guard self.isCurrentRecordingAttempt(timingGeneration) else { return }
+            self.recordingStartTime = t0
+            self._bufferCount.withLock { $0 = 0 }
+            self.failureReported = false
+            self.liveLevelNormalizerLock.withLock { $0.reset() }
+            do {
                 try self.makeSession(deviceUID: deviceUID, outputURL: outputURL)
-                self.captureTiming.withLock { $0.start(at: .now, generation: timingGeneration) }
-                self._recording.withLock { $0 = true }
-                self.startBufferWatchdog()
+            } catch {
+                self.tempFileURL = nil
+                throw error
             }
-        } catch {
-            if DispatchQueue.getSpecific(key: Self.sessionQueueKey) != nil {
-                tempFileURL = nil
-            } else {
-                sessionQueue.sync {
-                    tempFileURL = nil
-                }
-            }
-            throw error
+            self.captureTiming.withLock { $0.start(at: .now, generation: timingGeneration) }
+            self._recording.withLock { $0 = true }
+            self.startBufferWatchdog()
         }
 
         DispatchQueue.main.async {
             // Stop or cancel may have finished before this publication runs.
-            guard self.captureTiming.withLock({ $0.isCurrent(generation: timingGeneration) }) else { return }
+            guard self.isCurrentRecordingAttempt(timingGeneration) else { return }
             self.isRecording = true
             self.audioLevel = 0.0
         }

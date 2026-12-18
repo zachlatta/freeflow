@@ -96,6 +96,8 @@ enum RecordingCaptureTimingTests {
         TestSupport.expectEqual(timing.recordingStartIfReady(rms: 0.5), nil)
         let secondStart = start.advanced(by: .seconds(5))
         timing.start(at: secondStart, generation: second)
+        TestSupport.expect(!timing.isCurrent(generation: first), "Reject A's queued completion during B")
+        TestSupport.expect(timing.isCurrent(generation: second), "Only B may start context capture")
         // Even a late completion of A after B starts must not replace B's clock.
         timing.start(at: start, generation: first)
         TestSupport.expectEqual(timing.recordingStartIfReady(rms: 0.5)?.instant, secondStart)

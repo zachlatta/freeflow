@@ -2564,7 +2564,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 try self.audioRecorder.startRecording(deviceUID: deviceUID, timingGeneration: timingGeneration)
                 os_log(.info, log: recordingLog, "audioRecorder.startRecording() done: %.3fms", (CFAbsoluteTimeGetCurrent() - t0) * 1000)
                 DispatchQueue.main.async { [self] in
-                    guard self.isRecording, self.activeRecordingTriggerMode != nil else { return }
+                    guard self.audioRecorder.isCurrentRecordingAttempt(timingGeneration),
+                          self.isRecording, self.activeRecordingTriggerMode != nil else { return }
                     if self.contextCaptureEnabled {
                         self.startContextCapture()
                     }
@@ -2576,6 +2577,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 }
             } catch {
                 DispatchQueue.main.async {
+                    guard self.audioRecorder.isCurrentRecordingAttempt(timingGeneration) else { return }
                     self.cancelRecordingInitializationTimer()
                     guard self.isRecording || self.activeRecordingTriggerMode != nil else { return }
                     self.handleRecordingFailure(error)
