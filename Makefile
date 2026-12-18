@@ -21,6 +21,7 @@ TEST_PRODUCTION_SOURCES = \
 	Sources/KeychainStorage.swift \
 	Sources/AppTextInsertionCore.swift \
 	Sources/AppTextInsertionTarget.swift \
+	Sources/CaretAnchorReader.swift \
 	Sources/BluetoothMicHardware.swift \
 	Sources/BluetoothMicWarmup.swift \
 	Sources/ConfiguredTimeout.swift \
@@ -34,6 +35,7 @@ TEST_PRODUCTION_SOURCES = \
 	Sources/PipelineHistoryRetry.swift \
 	Sources/PipelineHistoryStore.swift \
 	Sources/PostProcessingService.swift \
+	Sources/RecordingOverlayPlacement.swift \
 	Sources/RealtimeFinalizationAwaiter.swift \
 	Sources/RealtimeTranscriptFallback.swift \
 	Sources/RealtimeTranscriptionService.swift \

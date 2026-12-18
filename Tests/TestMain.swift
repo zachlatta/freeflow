@@ -25,6 +25,8 @@ struct FreeFlowTests {
         await RealtimeTranscriptFallbackTests.run()
         TranscriptionErrorPresentationCoreTests.run()
         TranscriptTextCoreTests.run()
+        RecordingOverlayPlacementTests.run()
+        CaretAnchorReaderTests.run()
         AppTextInsertionCoreTests.run()
         AppTextInsertionDispatchTests.run()
         LazyAccessibilityActivationCoreTests.run()
