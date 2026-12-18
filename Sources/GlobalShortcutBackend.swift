@@ -20,6 +20,10 @@ enum GlobalShortcutBackendError: LocalizedError {
 final class GlobalShortcutBackend {
     private var eventTap: CFMachPort?
     private var eventTapRunLoopSource: CFRunLoopSource?
+    private var globalFlagsMonitor: Any?
+    private var localFlagsMonitor: Any?
+    private var missedModifierRecovery = MissedModifierEventRecovery()
+    private var didLogMissedModifierRecovery = false
     private var fnKeyIsDown = false
 
     var onInputEvent: ((ShortcutInputEvent) -> ShortcutConsumeDecision)?
@@ -28,11 +32,14 @@ final class GlobalShortcutBackend {
     func start() throws {
         stop()
         try installEventTap()
+        installFlagsMonitors()
         fnKeyIsDown = ModifierKeyEventState.currentFunctionKeyIsDown()
     }
 
     func stop() {
+        tearDownFlagsMonitors()
         tearDownEventTap()
+        missedModifierRecovery.reset()
         notifyBackendReset()
     }
 
@@ -94,6 +101,52 @@ final class GlobalShortcutBackend {
         eventTap = nil
     }
 
+    // A limited System & App Protection Override grant ("Choose Apps") on
+    // macOS 27.3 can leave the event tap installed but starved of events.
+    // These monitors need no permission and still see modifier changes, so
+    // modifier shortcuts keep working. They act only on events the tap missed.
+    private func installFlagsMonitors() {
+        globalFlagsMonitor = NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+            self?.handleMonitoredFlagsChanged(event)
+        }
+        localFlagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+            self?.handleMonitoredFlagsChanged(event)
+            return event
+        }
+    }
+
+    private func tearDownFlagsMonitors() {
+        if let monitor = globalFlagsMonitor {
+            NSEvent.removeMonitor(monitor)
+        }
+        globalFlagsMonitor = nil
+        if let monitor = localFlagsMonitor {
+            NSEvent.removeMonitor(monitor)
+        }
+        localFlagsMonitor = nil
+    }
+
+    private func handleMonitoredFlagsChanged(_ event: NSEvent) {
+        guard eventTap != nil, let timestamp = event.cgEvent?.timestamp else { return }
+        guard let change = missedModifierRecovery.modifierChangeForMonitoredEvent(
+            timestamp: timestamp,
+            keyCode: event.keyCode,
+            activeModifiers: ShortcutModifiers(eventFlags: event.modifierFlags)
+        ) else {
+            return
+        }
+
+        if !didLogMissedModifierRecovery {
+            didLogMissedModifierRecovery = true
+            os_log(.info, log: shortcutLog, "Global shortcut event tap missed a modifier change; using the flagsChanged monitor for missed changes")
+        }
+        if case let .modifierChanged(keyCode, isDown) = change, keyCode == ModifierKeyEventState.fnKeyCode {
+            fnKeyIsDown = isDown
+        }
+        // The event was already delivered, so it cannot be consumed here.
+        _ = onInputEvent?(change)
+    }
+
     private func notifyBackendReset() {
         fnKeyIsDown = false
         _ = onInputEvent?(.backendReset)
@@ -117,7 +170,7 @@ final class GlobalShortcutBackend {
             let shouldConsume: Bool
             switch type {
             case .flagsChanged:
-                shouldConsume = handleFlagsChanged(nsEvent)
+                shouldConsume = handleFlagsChanged(nsEvent, timestamp: event.timestamp)
             case .keyDown:
                 shouldConsume = handleKeyDown(nsEvent)
             case .keyUp:
@@ -133,7 +186,7 @@ final class GlobalShortcutBackend {
         }
     }
 
-    private func handleFlagsChanged(_ event: NSEvent) -> Bool {
+    private func handleFlagsChanged(_ event: NSEvent, timestamp: UInt64) -> Bool {
         guard ShortcutBinding.modifierKeyCodes.contains(event.keyCode),
               let isDown = ModifierKeyEventState.isKeyDown(for: event) else {
             return false
@@ -142,6 +195,11 @@ final class GlobalShortcutBackend {
         if event.keyCode == ModifierKeyEventState.fnKeyCode {
             fnKeyIsDown = isDown
         }
+        missedModifierRecovery.recordTapModifierChange(
+            timestamp: timestamp,
+            keyCode: event.keyCode,
+            isDown: isDown
+        )
 
         return onInputEvent?(.modifierChanged(keyCode: event.keyCode, isDown: isDown)) == .consume
     }
