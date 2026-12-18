@@ -67,6 +67,7 @@ final class BluetoothMicSession {
     private var owned: BluetoothMicRoute?
     private var pending: BluetoothMicRoute?
     private var deadline: ContinuousClock.Instant?
+    private var verifyReleaseAfter: ContinuousClock.Instant?
     private var retryAfter: ContinuousClock.Instant?
     private(set) var isReleasing = false
 
@@ -81,7 +82,7 @@ final class BluetoothMicSession {
             status = .inactive
         }
         // Recording is marked active before AVFoundation starts the device.
-        if isReleasing { return recording ? 2 : finishRelease() }
+        if isReleasing { return recording ? 2 : finishRelease(now: now) }
         let route = selection.flatMap { hardware.route(for: $0) }
         if let owned {
             guard owned == route else {
@@ -145,14 +146,20 @@ final class BluetoothMicSession {
 
     private func beginRelease() -> TimeInterval {
         hardware.stopIdleInput()
-        deadline = nil
         isReleasing = true
         // The HAL can ignore a profile reset until the input has drained.
         return 0.1
     }
 
-    private func finishRelease() -> TimeInterval {
-        guard let owned, hardware.releaseStereo(owned) else { return 2 }
+    private func finishRelease(now: ContinuousClock.Instant = .now) -> TimeInterval {
+        if let verifyReleaseAfter, now < verifyReleaseAfter { return 0.2 }
+        guard let owned, hardware.releaseStereo(owned, cancelPending: deadline != nil) else { return 2 }
+        // A reset can be accepted while the original request is still in flight.
+        // Keep ownership until the negotiation window closes, then verify again.
+        verifyReleaseAfter = deadline
+        deadline = nil
+        if let verifyReleaseAfter, now < verifyReleaseAfter { return 0.2 }
+        verifyReleaseAfter = nil
         self.owned = nil
         isReleasing = false
         return 0.5

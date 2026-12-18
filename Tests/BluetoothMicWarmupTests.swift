@@ -31,9 +31,9 @@ enum BluetoothMicWarmupTests {
             return startSucceeds
         }
         func stopIdleInput() { events.append("stop") }
-        func releaseStereo(_ route: BluetoothMicRoute) -> Bool {
+        func releaseStereo(_ route: BluetoothMicRoute, cancelPending: Bool) -> Bool {
             TestSupport.expectEqual(route, headset)
-            events.append("release")
+            events.append(cancelPending ? "cancel" : "release")
             return releaseSucceeds
         }
     }
@@ -48,6 +48,7 @@ enum BluetoothMicWarmupTests {
         testIdleAndOwnership()
         testActiveCaptureAndRelease()
         testRecordingDuringPreparation()
+        testDisableDuringNegotiation()
         testFailures()
         testDisconnect()
     }
@@ -127,6 +128,20 @@ enum BluetoothMicWarmupTests {
         TestSupport.expect(!session.isReleasing, "Confirm cleanup on wake even if disabled")
     }
 
+    private static func testDisableDuringNegotiation() {
+        let hw = Hardware()
+        let session = BluetoothMicSession(hardware: hw)
+        let now = ContinuousClock.now
+        for _ in 0..<2 { session.update(selection: "default", recording: false, now: now) }
+        for _ in 0..<3 { session.update(selection: nil, recording: false, now: now) }
+        TestSupport.expectEqual(hw.events, ["request", "stop", "cancel"])
+        TestSupport.expect(session.isReleasing, "An early reset cannot confirm a pending switch")
+        hw.ready = true // A late switch still needs a reset.
+        session.update(selection: nil, recording: false, now: now.advanced(by: .seconds(3)))
+        TestSupport.expectEqual(hw.events, ["request", "stop", "cancel", "release"])
+        TestSupport.expect(!session.isReleasing, "Recheck the profile after negotiation")
+    }
+
     private static func testFailures() {
         for stereoReady in [true, false] {
             let hw = Hardware()
@@ -139,7 +154,7 @@ enum BluetoothMicWarmupTests {
             }
             TestSupport.expectEqual(session.status, .failed)
             let attempt = stereoReady ? ["request", "start"] : ["request"]
-            TestSupport.expectEqual(hw.events, attempt + ["stop", "release"])
+            TestSupport.expectEqual(hw.events, attempt + ["stop", stereoReady ? "release" : "cancel"])
         }
     }
 

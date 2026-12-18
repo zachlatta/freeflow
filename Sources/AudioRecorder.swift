@@ -658,6 +658,8 @@ final class AudioRecorder: NSObject, ObservableObject, AVCaptureAudioDataOutputS
 
         do {
             try sessionQueue.sync {
+                // The shortcut can be canceled before background setup reaches this queue.
+                guard self.captureTiming.withLock({ $0.isCurrent(generation: timingGeneration) }) else { return }
                 try self.makeSession(deviceUID: deviceUID, outputURL: outputURL)
                 self.captureTiming.withLock { $0.start(at: .now, generation: timingGeneration) }
                 self._recording.withLock { $0 = true }
@@ -675,6 +677,8 @@ final class AudioRecorder: NSObject, ObservableObject, AVCaptureAudioDataOutputS
         }
 
         DispatchQueue.main.async {
+            // Stop or cancel may have finished before this publication runs.
+            guard self.captureTiming.withLock({ $0.isCurrent(generation: timingGeneration) }) else { return }
             self.isRecording = true
             self.audioLevel = 0.0
         }

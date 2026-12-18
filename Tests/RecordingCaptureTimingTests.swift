@@ -76,10 +76,12 @@ enum RecordingCaptureTimingTests {
     private static func testCancelledStartup() {
         var timing = RecordingCaptureTiming()
         let pending = timing.prepare()
+        TestSupport.expect(timing.isCurrent(generation: pending), "Pending setup must be allowed")
         TestSupport.expectEqual(timing.recordingStartIfReady(rms: 0.5), nil)
         // Capture setup finishes after cancellation. It must not revive readiness.
         timing.invalidate()
         timing.start(at: .now, generation: pending)
+        TestSupport.expect(!timing.isCurrent(generation: pending), "Cancel must reject a late recording flag")
         TestSupport.expectEqual(timing.recordingStartIfReady(rms: 0.5), nil)
     }
 
@@ -88,6 +90,7 @@ enum RecordingCaptureTimingTests {
         let first = timing.prepare()
         timing.invalidate()
         let second = timing.prepare()
+        TestSupport.expect(!timing.isCurrent(generation: first), "A restart must reject the old recording flag")
         let start = ContinuousClock.now
         timing.start(at: start, generation: first)
         TestSupport.expectEqual(timing.recordingStartIfReady(rms: 0.5), nil)

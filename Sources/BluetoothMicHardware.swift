@@ -25,7 +25,7 @@ protocol BluetoothMicHardware: AnyObject {
     func inputIsIdle(_ route: BluetoothMicRoute) -> Bool
     func startIdleInput(_ route: BluetoothMicRoute) -> Bool
     func stopIdleInput()
-    func releaseStereo(_ route: BluetoothMicRoute) -> Bool
+    func releaseStereo(_ route: BluetoothMicRoute, cancelPending: Bool) -> Bool
 }
 
 /// Only called on the warmup queue. Never changes the default input, output or volume.
@@ -167,11 +167,13 @@ final class CoreAudioBluetoothMic: BluetoothMicHardware {
         AudioDeviceDestroyIOProcID(device, id)
     }
 
-    func releaseStereo(_ route: BluetoothMicRoute) -> Bool {
+    func releaseStereo(_ route: BluetoothMicRoute, cancelPending: Bool) -> Bool {
         guard let output = deviceID(for: route.outputUID) else { return false }
         guard output == route.output else { return true }
         guard let profile = number(output, Self.profile) else { return false }
-        guard profile == Self.sco else { return true }
+        // A pending enable may still show the previous A2DP profile. Send an
+        // explicit reset in that case, but never write to a handed-off route.
+        guard profile == Self.sco || (cancelPending && profile == Self.a2dp) else { return true }
 
         // Wait for calls and playback. The output can outlive its paired input.
         guard let input = deviceID(for: route.inputUID),
