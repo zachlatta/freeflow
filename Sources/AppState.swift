@@ -607,6 +607,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
         didSet {
             guard oldValue != isRecording else { return }
             AppState.writeRecordingStateFlag(isRecording)
+            updateBluetoothMicWarmup()
         }
     }
     @Published var isTranscribing = false
@@ -645,9 +646,38 @@ final class AppState: ObservableObject, @unchecked Sendable {
     @Published var selectedMicrophoneID: String {
         didSet {
             UserDefaults.standard.set(selectedMicrophoneID, forKey: selectedMicrophoneStorageKey)
+            updateBluetoothMicWarmup()
         }
     }
     @Published var availableMicrophones: [AudioDevice] = []
+
+    @Published var keepBluetoothMicReady = UserDefaults.standard.bool(forKey: BluetoothMicWarmup.preferenceKey) {
+        didSet {
+            UserDefaults.standard.set(keepBluetoothMicReady, forKey: BluetoothMicWarmup.preferenceKey)
+            updateBluetoothMicWarmup()
+        }
+    }
+
+    private let bluetoothWarmup = BluetoothMicWarmup()
+    private var warmupSuspended = false
+
+    @Published private(set) var bluetoothMicStatus: BluetoothMicSession.Status = .inactive
+
+    private func updateBluetoothMicWarmup() {
+        guard !warmupSuspended else { return }
+        let enabled = keepBluetoothMicReady && shouldMonitorHotkeys
+        bluetoothWarmup.update(selection: enabled ? selectedMicrophoneID : nil, recording: isRecording)
+    }
+
+    func suspendBluetoothMicWarmup() {
+        warmupSuspended = true
+        bluetoothWarmup.shutdown()
+    }
+
+    func resumeBluetoothMicWarmup() {
+        warmupSuspended = false
+        updateBluetoothMicWarmup()
+    }
 
     let audioRecorder = AudioRecorder()
     let hotkeyManager = HotkeyManager()
@@ -877,6 +907,10 @@ final class AppState: ObservableObject, @unchecked Sendable {
 
         refreshAvailableMicrophones()
         installAudioDeviceObservers()
+        bluetoothWarmup.status
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .assign(to: &$bluetoothMicStatus)
 
         if shortcuts.didUpdateHoldStoredValue {
             persistShortcut(shortcuts.hold, key: holdShortcutStorageKey)
@@ -913,6 +947,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
     }
 
     deinit {
+        bluetoothWarmup.shutdown()
         removeAudioDeviceObservers()
         AppState.writeRecordingStateFlag(false)
     }
@@ -1788,6 +1823,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
 
     func startHotkeyMonitoring() {
         shouldMonitorHotkeys = true
+        updateBluetoothMicWarmup()
         updateInsertionAccessibilityPreparation()
         hotkeyManager.onShortcutEvent = { [weak self] event in
             DispatchQueue.main.async {
@@ -1843,6 +1879,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
 
     func stopHotkeyMonitoring() {
         shouldMonitorHotkeys = false
+        updateBluetoothMicWarmup()
         pendingEditModeActivation?.cancel()
         insertionAccessibilityCancellable = nil
         hotkeyMonitoringErrorMessage = nil
