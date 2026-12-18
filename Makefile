@@ -36,6 +36,7 @@ TEST_PRODUCTION_SOURCES = \
 	Sources/RealtimeTranscriptFallback.swift \
 	Sources/RealtimeTranscriptionService.swift \
 	Sources/RecordingCaptureTiming.swift \
+	Sources/RecordingSpeechGate.swift \
 	Sources/RecordingTimerPreference.swift \
 	Sources/SetupWindowLayout.swift \
 	Sources/ShortcutCleanupPreference.swift \

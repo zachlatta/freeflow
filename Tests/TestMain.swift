@@ -11,6 +11,7 @@ struct FreeFlowTests {
         ModelConfigurationTests.run()
         ConfiguredTimeoutTests.run()
         RecordingCaptureTimingTests.run()
+        RecordingSpeechGateTests.run()
         RecordingTimerPreferenceTests.run()
         PipelineHistoryRetryTests.run()
         SetupWindowLayoutTests.run()
