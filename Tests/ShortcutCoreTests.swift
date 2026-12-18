@@ -26,6 +26,7 @@ enum ShortcutCoreTests {
         testMissedModifierRecoveryIgnoresEventsTheTapSaw()
         testMissedModifierRecoveryTracksSidesWithoutDeviceFlags()
         testMissedModifierRecoveryTogglesModifierChord()
+        testMissedModifierRecoverySyncsFamilyHeldAtStart()
     }
 
     private static func testBareFnHoldLifecycle() {
@@ -521,6 +522,44 @@ enum ShortcutCoreTests {
             .modifierChanged(keyCode: 63, isDown: false),
         ])
         TestSupport.expectEqual(recovery.pressedModifierKeyCodes, [])
+    }
+
+    private static func testMissedModifierRecoverySyncsFamilyHeldAtStart() {
+        // Both Option keys held when monitoring starts, sides unknown.
+        var recovery = MissedModifierEventRecovery()
+        recovery.seed(pressedKeyCodes: [], activeModifiers: [.option])
+        let startupChanges = [
+            recovery.modifierChangeForMonitoredEvent(timestamp: 1, keyCode: 61, activeModifiers: [.option]),
+            recovery.modifierChangeForMonitoredEvent(timestamp: 2, keyCode: 58, activeModifiers: []),
+        ]
+        TestSupport.expectEqual(startupChanges, [
+            nil,
+            .modifierChanged(keyCode: 58, isDown: false),
+        ])
+        TestSupport.expectEqual(recovery.pressedModifierKeyCodes, [])
+
+        // Once the family is released, a normal Right Option press works.
+        let normalChanges = [
+            recovery.modifierChangeForMonitoredEvent(timestamp: 3, keyCode: 61, activeModifiers: [.option]),
+            recovery.modifierChangeForMonitoredEvent(timestamp: 4, keyCode: 61, activeModifiers: []),
+        ]
+        TestSupport.expectEqual(normalChanges, [
+            .modifierChanged(keyCode: 61, isDown: true),
+            .modifierChanged(keyCode: 61, isDown: false),
+        ])
+
+        // With known sides, releasing Right Option first is a release.
+        var seeded = MissedModifierEventRecovery()
+        seeded.seed(pressedKeyCodes: [58, 61], activeModifiers: [.option])
+        let seededChanges = [
+            seeded.modifierChangeForMonitoredEvent(timestamp: 1, keyCode: 61, activeModifiers: [.option]),
+            seeded.modifierChangeForMonitoredEvent(timestamp: 2, keyCode: 58, activeModifiers: []),
+        ]
+        TestSupport.expectEqual(seededChanges, [
+            .modifierChanged(keyCode: 61, isDown: false),
+            .modifierChanged(keyCode: 58, isDown: false),
+        ])
+        TestSupport.expectEqual(seeded.pressedModifierKeyCodes, [])
     }
 
     private static func testMissedModifierRecoveryTogglesModifierChord() {

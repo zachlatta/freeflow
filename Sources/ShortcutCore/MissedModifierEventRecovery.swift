@@ -22,6 +22,37 @@ struct MissedModifierEventRecovery {
 
     private var tapSeenEvents: [SeenEvent] = []
     private(set) var pressedModifierKeyCodes: Set<UInt16> = []
+    /// Families that were held when monitoring started without a known side.
+    /// Their transitions are ambiguous until the whole family is released.
+    private(set) var unsyncedModifiers: ShortcutModifiers = []
+
+    /// Seeds the held state when monitoring starts, because flagsChanged
+    /// events never report keys that were already down.
+    ///
+    /// - Parameters:
+    ///   - pressedKeyCodes: Side-specific modifier keys known to be down.
+    ///   - activeModifiers: The device-independent modifiers active now.
+    mutating func seed(pressedKeyCodes: Set<UInt16>, activeModifiers: ShortcutModifiers) {
+        reset()
+        var knownModifiers: ShortcutModifiers = []
+        for keyCode in pressedKeyCodes {
+            guard ShortcutBinding.modifierKeyCodes.contains(keyCode),
+                  let modifier = ShortcutBinding.modifier(forKeyCode: keyCode),
+                  activeModifiers.contains(modifier) else {
+                continue
+            }
+            pressedModifierKeyCodes.insert(keyCode)
+            knownModifiers.insert(modifier)
+        }
+        for keyCode in ShortcutBinding.modifierKeyCodes {
+            guard let modifier = ShortcutBinding.modifier(forKeyCode: keyCode),
+                  activeModifiers.contains(modifier),
+                  !knownModifiers.contains(modifier) else {
+                continue
+            }
+            unsyncedModifiers.insert(modifier)
+        }
+    }
 
     mutating func recordTapModifierChange(timestamp: UInt64, keyCode: UInt16, isDown: Bool) {
         guard ShortcutBinding.modifierKeyCodes.contains(keyCode) else { return }
@@ -53,6 +84,18 @@ struct MissedModifierEventRecovery {
             return nil
         }
 
+        if unsyncedModifiers.contains(modifier) {
+            // A key of this family was held before monitoring started and its
+            // side is unknown, so a change could be a press or a release.
+            // Wait until the whole family is up, then report this key up.
+            guard !activeModifiers.contains(modifier) else { return nil }
+            unsyncedModifiers.remove(modifier)
+            pressedModifierKeyCodes = pressedModifierKeyCodes.filter {
+                ShortcutBinding.modifier(forKeyCode: $0) != modifier
+            }
+            return .modifierChanged(keyCode: keyCode, isDown: false)
+        }
+
         // Without device flags, a set family flag means this key went down,
         // unless this key was already down and the other side is still held.
         let isDown = activeModifiers.contains(modifier)
@@ -64,6 +107,7 @@ struct MissedModifierEventRecovery {
     mutating func reset() {
         tapSeenEvents.removeAll()
         pressedModifierKeyCodes.removeAll()
+        unsyncedModifiers = []
     }
 
     private mutating func updatePressedState(keyCode: UInt16, isDown: Bool) {

@@ -38,6 +38,16 @@ enum ModifierKeyEventState {
         NSEvent.modifierFlags.contains(.function)
     }
 
+    /// Reads the modifier keys held system-wide right now. Side-specific keys
+    /// are included only when the system reports device flags.
+    static func currentPressedModifierKeyCodes() -> Set<UInt16> {
+        let flags = NSEvent.modifierFlags
+        return ShortcutBinding.modifierKeyCodes.filter { keyCode in
+            guard let mappedFlag = mappedFlag(for: keyCode) else { return false }
+            return flags.contains(mappedFlag)
+        }
+    }
+
     private static func mappedFlag(for keyCode: UInt16) -> NSEvent.ModifierFlags? {
         switch keyCode {
         case 54:

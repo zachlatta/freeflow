@@ -33,6 +33,10 @@ final class GlobalShortcutBackend {
         stop()
         try installEventTap()
         installFlagsMonitors()
+        missedModifierRecovery.seed(
+            pressedKeyCodes: ModifierKeyEventState.currentPressedModifierKeyCodes(),
+            activeModifiers: ShortcutModifiers(eventFlags: NSEvent.modifierFlags)
+        )
         fnKeyIsDown = ModifierKeyEventState.currentFunctionKeyIsDown()
     }
 
