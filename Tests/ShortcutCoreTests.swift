@@ -23,6 +23,13 @@ enum ShortcutCoreTests {
         testLongHoldStopsImmediatelyWithDoubleTapEnabled()
         testToggleStartedSessionIgnoresHoldShortcut()
         testDoubleTapModifierChordThroughMatcher()
+        testMissedModifierRecoveryIgnoresEventsTheTapSaw()
+        testMissedModifierRecoveryTracksSidesWithoutDeviceFlags()
+        testMissedModifierRecoveryTogglesModifierChord()
+        testMissedModifierRecoverySyncsFamilyHeldAtStart()
+        testMissedModifierRecoveryReleasesTapSeenSideOfUnsyncedFamily()
+        testMissedModifierRecoverySyncsFamilyFromTapSeenRelease()
+        testMissedModifierRecoveryIgnoresFunctionFlagAtStart()
     }
 
     private static func testBareFnHoldLifecycle() {
@@ -478,5 +485,243 @@ enum ShortcutCoreTests {
             .switchedToToggle,
         ])
         TestSupport.expectEqual(controller.activeMode, .toggle)
+    }
+
+    private static func testMissedModifierRecoveryIgnoresEventsTheTapSaw() {
+        var recovery = MissedModifierEventRecovery()
+        recovery.recordTapModifierChange(timestamp: 100, keyCode: 59, isDown: true)
+
+        TestSupport.expectEqual(
+            recovery.modifierChangeForMonitoredEvent(timestamp: 100, keyCode: 59, activeModifiers: [.control]),
+            nil
+        )
+        TestSupport.expectEqual(
+            recovery.modifierChangeForMonitoredEvent(timestamp: 200, keyCode: 59, activeModifiers: []),
+            .modifierChanged(keyCode: 59, isDown: false)
+        )
+        TestSupport.expectEqual(
+            recovery.modifierChangeForMonitoredEvent(timestamp: 300, keyCode: 12, activeModifiers: [.control]),
+            nil
+        )
+    }
+
+    private static func testMissedModifierRecoveryTracksSidesWithoutDeviceFlags() {
+        var recovery = MissedModifierEventRecovery()
+        let changes = [
+            recovery.modifierChangeForMonitoredEvent(timestamp: 1, keyCode: 55, activeModifiers: [.command]),
+            recovery.modifierChangeForMonitoredEvent(timestamp: 2, keyCode: 54, activeModifiers: [.command]),
+            recovery.modifierChangeForMonitoredEvent(timestamp: 3, keyCode: 55, activeModifiers: [.command]),
+            recovery.modifierChangeForMonitoredEvent(timestamp: 4, keyCode: 54, activeModifiers: []),
+            recovery.modifierChangeForMonitoredEvent(timestamp: 5, keyCode: 63, activeModifiers: [.function]),
+            recovery.modifierChangeForMonitoredEvent(timestamp: 6, keyCode: 63, activeModifiers: []),
+        ]
+
+        TestSupport.expectEqual(changes, [
+            .modifierChanged(keyCode: 55, isDown: true),
+            .modifierChanged(keyCode: 54, isDown: true),
+            .modifierChanged(keyCode: 55, isDown: false),
+            .modifierChanged(keyCode: 54, isDown: false),
+            .modifierChanged(keyCode: 63, isDown: true),
+            .modifierChanged(keyCode: 63, isDown: false),
+        ])
+        TestSupport.expectEqual(recovery.pressedModifierKeyCodes, [])
+    }
+
+    private static func testMissedModifierRecoverySyncsFamilyHeldAtStart() {
+        // Both Option keys held when monitoring starts, sides unknown.
+        var recovery = MissedModifierEventRecovery()
+        recovery.seed(pressedKeyCodes: [], activeModifiers: [.option])
+        let startupChanges = [
+            recovery.modifierChangeForMonitoredEvent(timestamp: 1, keyCode: 61, activeModifiers: [.option]),
+            recovery.modifierChangeForMonitoredEvent(timestamp: 2, keyCode: 58, activeModifiers: []),
+        ]
+        TestSupport.expectEqual(startupChanges, [
+            nil,
+            .modifierChanged(keyCode: 58, isDown: false),
+        ])
+        TestSupport.expectEqual(recovery.pressedModifierKeyCodes, [])
+
+        // Once the family is released, a normal Right Option press works.
+        let normalChanges = [
+            recovery.modifierChangeForMonitoredEvent(timestamp: 3, keyCode: 61, activeModifiers: [.option]),
+            recovery.modifierChangeForMonitoredEvent(timestamp: 4, keyCode: 61, activeModifiers: []),
+        ]
+        TestSupport.expectEqual(normalChanges, [
+            .modifierChanged(keyCode: 61, isDown: true),
+            .modifierChanged(keyCode: 61, isDown: false),
+        ])
+
+        // With known sides, releasing Right Option first is a release.
+        var seeded = MissedModifierEventRecovery()
+        seeded.seed(pressedKeyCodes: [58, 61], activeModifiers: [.option])
+        let seededChanges = [
+            seeded.modifierChangeForMonitoredEvent(timestamp: 1, keyCode: 61, activeModifiers: [.option]),
+            seeded.modifierChangeForMonitoredEvent(timestamp: 2, keyCode: 58, activeModifiers: []),
+        ]
+        TestSupport.expectEqual(seededChanges, [
+            .modifierChanged(keyCode: 61, isDown: false),
+            .modifierChanged(keyCode: 58, isDown: false),
+        ])
+        TestSupport.expectEqual(seeded.pressedModifierKeyCodes, [])
+    }
+
+    private static func testMissedModifierRecoveryReleasesTapSeenSideOfUnsyncedFamily() {
+        // Left Option held when monitoring starts, side unknown. The tap sees
+        // Right Option go down but misses its release.
+        let configuration = ShortcutConfiguration(
+            hold: ShortcutPreset.rightOption.binding,
+            toggle: .disabled
+        )
+        var recovery = MissedModifierEventRecovery()
+        recovery.seed(pressedKeyCodes: [], activeModifiers: [.option])
+        var state = ShortcutInputState()
+        var emitted: [ShortcutEvent] = []
+
+        recovery.recordTapModifierChange(timestamp: 1, keyCode: 61, isDown: true, activeModifiers: [.option])
+        let tapResult = ShortcutMatcher.reduce(
+            state: state,
+            event: .modifierChanged(keyCode: 61, isDown: true),
+            configuration: configuration
+        )
+        state = tapResult.state
+        emitted.append(contentsOf: tapResult.emittedEvents)
+
+        let monitoredEvents: [(UInt64, UInt16, ShortcutModifiers)] = [
+            (1, 61, [.option]),
+            (2, 61, [.option]),
+            (3, 58, []),
+        ]
+        var changes: [ShortcutInputEvent?] = []
+        for monitored in monitoredEvents {
+            let change = recovery.modifierChangeForMonitoredEvent(
+                timestamp: monitored.0,
+                keyCode: monitored.1,
+                activeModifiers: monitored.2
+            )
+            changes.append(change)
+            guard let input = change else { continue }
+            let result = ShortcutMatcher.reduce(state: state, event: input, configuration: configuration)
+            state = result.state
+            emitted.append(contentsOf: result.emittedEvents)
+        }
+
+        TestSupport.expectEqual(changes, [
+            nil,
+            .modifierChanged(keyCode: 61, isDown: false),
+            .modifierChanged(keyCode: 58, isDown: false),
+        ])
+        TestSupport.expectEqual(emitted, [.holdActivated, .holdDeactivated])
+        TestSupport.expectEqual(state.holdIsActive, false)
+        TestSupport.expectEqual(state.pressedModifierKeyCodes, [])
+        TestSupport.expectEqual(recovery.pressedModifierKeyCodes, [])
+        TestSupport.expectEqual(recovery.unsyncedModifiers, [])
+    }
+
+    private static func testMissedModifierRecoverySyncsFamilyFromTapSeenRelease() {
+        // Option held when monitoring starts, side unknown. The tap sees the
+        // final Option release, then misses the next Right Option press.
+        var deduplicated = MissedModifierEventRecovery()
+        deduplicated.seed(pressedKeyCodes: [], activeModifiers: [.option])
+        deduplicated.recordTapModifierChange(timestamp: 1, keyCode: 58, isDown: false)
+        let deduplicatedChanges = [
+            deduplicated.modifierChangeForMonitoredEvent(timestamp: 1, keyCode: 58, activeModifiers: []),
+            deduplicated.modifierChangeForMonitoredEvent(timestamp: 2, keyCode: 61, activeModifiers: [.option]),
+            deduplicated.modifierChangeForMonitoredEvent(timestamp: 3, keyCode: 61, activeModifiers: []),
+        ]
+        TestSupport.expectEqual(deduplicatedChanges, [
+            nil,
+            .modifierChanged(keyCode: 61, isDown: true),
+            .modifierChanged(keyCode: 61, isDown: false),
+        ])
+        TestSupport.expectEqual(deduplicated.unsyncedModifiers, [])
+
+        // The tap's own flags end the unsynced state, even before the
+        // monitored copy arrives.
+        var tapSynced = MissedModifierEventRecovery()
+        tapSynced.seed(pressedKeyCodes: [], activeModifiers: [.option])
+        tapSynced.recordTapModifierChange(timestamp: 1, keyCode: 58, isDown: false, activeModifiers: [])
+        TestSupport.expectEqual(tapSynced.unsyncedModifiers, [])
+        TestSupport.expectEqual(
+            tapSynced.modifierChangeForMonitoredEvent(timestamp: 2, keyCode: 61, activeModifiers: [.option]),
+            .modifierChanged(keyCode: 61, isDown: true)
+        )
+    }
+
+    private static func testMissedModifierRecoveryIgnoresFunctionFlagAtStart() {
+        // An arrow key is held when monitoring starts, so the function flag
+        // is set without Fn being down. The tap then misses an Fn press.
+        let configuration = ShortcutConfiguration(hold: .defaultHold, toggle: .disabled)
+        var recovery = MissedModifierEventRecovery()
+        recovery.seed(pressedKeyCodes: [63], activeModifiers: [.function])
+        TestSupport.expectEqual(recovery.pressedModifierKeyCodes, [])
+        TestSupport.expectEqual(recovery.unsyncedModifiers, [])
+
+        var state = ShortcutInputState()
+        var emitted: [ShortcutEvent] = []
+        let monitoredEvents: [(UInt64, ShortcutModifiers)] = [
+            (1, [.function]),
+            (2, []),
+        ]
+        var changes: [ShortcutInputEvent?] = []
+        for monitored in monitoredEvents {
+            let change = recovery.modifierChangeForMonitoredEvent(
+                timestamp: monitored.0,
+                keyCode: 63,
+                activeModifiers: monitored.1
+            )
+            changes.append(change)
+            guard let input = change else { continue }
+            let result = ShortcutMatcher.reduce(state: state, event: input, configuration: configuration)
+            state = result.state
+            emitted.append(contentsOf: result.emittedEvents)
+        }
+
+        TestSupport.expectEqual(changes, [
+            .modifierChanged(keyCode: 63, isDown: true),
+            .modifierChanged(keyCode: 63, isDown: false),
+        ])
+        TestSupport.expectEqual(emitted, [.holdActivated, .holdDeactivated])
+        TestSupport.expectEqual(state.holdIsActive, false)
+        TestSupport.expectEqual(recovery.pressedModifierKeyCodes, [])
+    }
+
+    private static func testMissedModifierRecoveryTogglesModifierChord() {
+        // Left Ctrl + left Cmd as Tap to Toggle, with an event tap that
+        // receives nothing (macOS 27.3 "Choose Apps" access).
+        let configuration = ShortcutConfiguration(
+            hold: .disabled,
+            toggle: ShortcutBinding(
+                keyCode: 55,
+                keyDisplay: "Cmd",
+                modifiers: [.control],
+                kind: .modifierKey,
+                preset: nil,
+                exactModifierKeyCodes: [55, 59]
+            )
+        )
+        var recovery = MissedModifierEventRecovery()
+        var state = ShortcutInputState()
+        var emitted: [ShortcutEvent] = []
+        let monitoredEvents: [(UInt16, ShortcutModifiers)] = [
+            (59, [.control]),
+            (55, [.control, .command]),
+            (55, [.control]),
+            (59, []),
+        ]
+        for (index, monitored) in monitoredEvents.enumerated() {
+            guard let input = recovery.modifierChangeForMonitoredEvent(
+                timestamp: UInt64(index + 1),
+                keyCode: monitored.0,
+                activeModifiers: monitored.1
+            ) else {
+                continue
+            }
+            let result = ShortcutMatcher.reduce(state: state, event: input, configuration: configuration)
+            state = result.state
+            emitted.append(contentsOf: result.emittedEvents)
+        }
+
+        TestSupport.expect(emitted.contains(.toggleActivated), "Recovered modifier chord should activate toggle")
+        TestSupport.expectEqual(state.pressedModifierKeyCodes, [])
     }
 }
