@@ -8,6 +8,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NetworkMonitor.shared.start()
 
+        let workspace = NSWorkspace.shared.notificationCenter
+        workspace.addObserver(self, selector: #selector(suspendMic(_:)), name: NSWorkspace.willSleepNotification, object: nil)
+        workspace.addObserver(self, selector: #selector(resumeMic(_:)), name: NSWorkspace.didWakeNotification, object: nil)
+
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(handleShowSetup),
@@ -35,6 +39,13 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
+    }
+
+    @objc private func suspendMic(_ notification: Notification) { appState.suspendBluetoothMicWarmup() }
+    @objc private func resumeMic(_ notification: Notification) { appState.resumeBluetoothMicWarmup() }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        appState.suspendBluetoothMicWarmup()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {

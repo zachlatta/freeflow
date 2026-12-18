@@ -607,6 +607,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
         didSet {
             guard oldValue != isRecording else { return }
             AppState.writeRecordingStateFlag(isRecording)
+            updateBluetoothMicWarmup()
         }
     }
     @Published var isTranscribing = false
@@ -645,9 +646,40 @@ final class AppState: ObservableObject, @unchecked Sendable {
     @Published var selectedMicrophoneID: String {
         didSet {
             UserDefaults.standard.set(selectedMicrophoneID, forKey: selectedMicrophoneStorageKey)
+            updateBluetoothMicWarmup()
         }
     }
     @Published var availableMicrophones: [AudioDevice] = []
+
+    @Published var keepBluetoothMicReady = UserDefaults.standard.bool(forKey: BluetoothMicWarmup.preferenceKey) {
+        didSet {
+            UserDefaults.standard.set(keepBluetoothMicReady, forKey: BluetoothMicWarmup.preferenceKey)
+            updateBluetoothMicWarmup()
+        }
+    }
+
+    private let bluetoothWarmup = BluetoothMicWarmup()
+    private var warmupSuspended = false
+    private var warmupRecordingObserver: AnyCancellable?
+
+    @Published private(set) var bluetoothMicStatus: BluetoothMicSession.Status = .inactive
+
+    private func updateBluetoothMicWarmup() {
+        guard !warmupSuspended else { return }
+        let enabled = keepBluetoothMicReady && shouldMonitorHotkeys
+        bluetoothWarmup.update(selection: enabled ? selectedMicrophoneID : nil,
+                               recording: isRecording || audioRecorder.isRecording)
+    }
+
+    func suspendBluetoothMicWarmup() {
+        warmupSuspended = true
+        bluetoothWarmup.shutdown()
+    }
+
+    func resumeBluetoothMicWarmup() {
+        warmupSuspended = false
+        updateBluetoothMicWarmup()
+    }
 
     let audioRecorder = AudioRecorder()
     let hotkeyManager = HotkeyManager()
@@ -877,6 +909,16 @@ final class AppState: ObservableObject, @unchecked Sendable {
 
         refreshAvailableMicrophones()
         installAudioDeviceObservers()
+        // Stop and cancel clear the UI flag before AVFoundation finishes teardown.
+        // Recheck both flags after the recorder publishes its new value.
+        warmupRecordingObserver = audioRecorder.$isRecording
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.updateBluetoothMicWarmup() }
+        bluetoothWarmup.status
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .assign(to: &$bluetoothMicStatus)
 
         if shortcuts.didUpdateHoldStoredValue {
             persistShortcut(shortcuts.hold, key: holdShortcutStorageKey)
@@ -913,6 +955,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
     }
 
     deinit {
+        bluetoothWarmup.shutdown()
         removeAudioDeviceObservers()
         AppState.writeRecordingStateFlag(false)
     }
@@ -1788,6 +1831,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
 
     func startHotkeyMonitoring() {
         shouldMonitorHotkeys = true
+        updateBluetoothMicWarmup()
         updateInsertionAccessibilityPreparation()
         hotkeyManager.onShortcutEvent = { [weak self] event in
             DispatchQueue.main.async {
@@ -1843,6 +1887,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
 
     func stopHotkeyMonitoring() {
         shouldMonitorHotkeys = false
+        updateBluetoothMicWarmup()
         pendingEditModeActivation?.cancel()
         insertionAccessibilityCancellable = nil
         hotkeyMonitoringErrorMessage = nil
@@ -2519,7 +2564,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 try self.audioRecorder.startRecording(deviceUID: deviceUID, timingGeneration: timingGeneration)
                 os_log(.info, log: recordingLog, "audioRecorder.startRecording() done: %.3fms", (CFAbsoluteTimeGetCurrent() - t0) * 1000)
                 DispatchQueue.main.async { [self] in
-                    guard self.isRecording, self.activeRecordingTriggerMode != nil else { return }
+                    guard self.audioRecorder.isCurrentRecordingAttempt(timingGeneration),
+                          self.isRecording, self.activeRecordingTriggerMode != nil else { return }
                     if self.contextCaptureEnabled {
                         self.startContextCapture()
                     }
@@ -2531,6 +2577,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 }
             } catch {
                 DispatchQueue.main.async {
+                    guard self.audioRecorder.isCurrentRecordingAttempt(timingGeneration) else { return }
                     self.cancelRecordingInitializationTimer()
                     guard self.isRecording || self.activeRecordingTriggerMode != nil else { return }
                     self.handleRecordingFailure(error)

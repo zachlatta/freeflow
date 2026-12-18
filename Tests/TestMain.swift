@@ -10,6 +10,7 @@ struct FreeFlowTests {
         TemperatureCapabilityCacheTests.run()
         ModelConfigurationTests.run()
         ConfiguredTimeoutTests.run()
+        BluetoothMicWarmupTests.run()
         RecordingCaptureTimingTests.run()
         RecordingTimerPreferenceTests.run()
         PipelineHistoryRetryTests.run()
