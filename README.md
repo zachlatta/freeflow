@@ -45,7 +45,7 @@ FreeFlow is a free Mac dictation app inspired by [Wispr Flow](https://wisprflow.
 
 On macOS 26 or later, select the same supported AirPods for input and output, then enable **Settings → General → Microphone → Keep AirPods mic ready**. This is off by default and requires existing microphone permission. Pause playback briefly so FreeFlow can request a 48 kHz stereo connection. FreeFlow leaves a connection already in use by a call or another utility alone.
 
-Between dictations, FreeFlow keeps the Bluetooth link open with the audio stream disabled. This can increase battery use, affect playback, and cause macOS to show microphone activity. Turn the setting off to release the connection. Unsupported routes still use normal dictation. The optional stereo switch relies on undocumented Bluetooth properties that may change with macOS. See [Airband attribution](ThirdPartyNotices.md).
+Between dictations, FreeFlow keeps the Bluetooth link open with the audio stream disabled. This can increase battery use, affect playback, and cause macOS to show microphone activity. Turning the setting off stops the idle microphone. FreeFlow waits for calls and playback to finish before restoring the Bluetooth mode. If you quit while the headset is busy, restoration is best effort. Unsupported routes still use normal dictation. The optional stereo switch relies on undocumented Bluetooth properties that may change with macOS. See [Airband attribution](ThirdPartyNotices.md).
 
 ## Edit Mode
 

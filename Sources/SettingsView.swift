@@ -1396,7 +1396,7 @@ struct GeneralSettingsView: View {
 
             if #available(macOS 26, *) {
                 Toggle("Keep AirPods mic ready", isOn: $appState.keepBluetoothMicReady)
-                if appState.keepBluetoothMicReady {
+                if appState.keepBluetoothMicReady || appState.bluetoothMicStatus == .releasing {
                     Text(bluetoothMicStatusText)
                         .font(.caption.weight(.medium))
                 }
@@ -1413,6 +1413,7 @@ struct GeneralSettingsView: View {
     private var bluetoothMicStatusText: String {
         switch appState.bluetoothMicStatus {
         case .inactive: return "Waiting for a headset."
+        case .releasing: return "Waiting to restore headset playback."
         case .needsPermission: return "Microphone permission is required."
         case .unavailable: return "No matching headset with stereo microphone support."
         case .busy: return "Waiting for the headset to be idle."

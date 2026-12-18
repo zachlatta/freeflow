@@ -22,6 +22,7 @@ protocol BluetoothMicHardware: AnyObject {
     func canBegin(_ route: BluetoothMicRoute) -> Bool
     func requestStereo(_ route: BluetoothMicRoute) -> Bool
     func stereoReady(_ route: BluetoothMicRoute) -> Bool
+    func inputIsIdle(_ route: BluetoothMicRoute) -> Bool
     func startIdleInput(_ route: BluetoothMicRoute) -> Bool
     func stopIdleInput()
     func releaseStereo(_ route: BluetoothMicRoute) -> Bool
@@ -64,6 +65,21 @@ final class CoreAudioBluetoothMic: BluetoothMicHardware {
         return value?.takeRetainedValue() as String?
     }
 
+    // A successful translation to kAudioObjectUnknown confirms a disconnect.
+    // A failed lookup is inconclusive and must not discard a pending reset.
+    private func deviceID(for uid: String) -> AudioDeviceID? {
+        let system = AudioObjectID(kAudioObjectSystemObject)
+        var device: AudioDeviceID = 0
+        var key = address(kAudioHardwarePropertyTranslateUIDToDevice)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        let result = withExtendedLifetime(uid as CFString) { value in
+            var ref = Unmanaged.passUnretained(value)
+            return AudioObjectGetPropertyData(system, &key, UInt32(MemoryLayout.size(ofValue: ref)),
+                                              &ref, &size, &device)
+        }
+        return result == noErr && size == MemoryLayout<AudioDeviceID>.size ? device : nil
+    }
+
     func route(for selection: String) -> BluetoothMicRoute? {
         guard #available(macOS 26, *) else { return nil }
         let system = AudioObjectID(kAudioObjectSystemObject)
@@ -74,16 +90,8 @@ final class CoreAudioBluetoothMic: BluetoothMicHardware {
 
         // AirPods expose separate input and output devices. Resolve the paired
         // input even if the user explicitly picked it over the system default.
-        var input: AudioDeviceID = 0
-        var key = address(kAudioHardwarePropertyTranslateUIDToDevice)
-        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
         let inputUID = String(outputUID.dropLast(":output".count)) + ":input"
-        let result = withExtendedLifetime(inputUID as CFString) { value in
-            var ref = Unmanaged.passUnretained(value)
-            return AudioObjectGetPropertyData(system, &key, UInt32(MemoryLayout.size(ofValue: ref)),
-                                              &ref, &size, &input)
-        }
-        guard result == noErr, input != kAudioObjectUnknown, uid(input) == inputUID,
+        guard let input = deviceID(for: inputUID), input != kAudioObjectUnknown, uid(input) == inputUID,
               number(input, kAudioDevicePropertyDeviceIsAlive) == 1,
               number(input, kAudioDevicePropertyTransportType) == kAudioDeviceTransportTypeBluetooth else { return nil }
         let route = BluetoothMicRoute(input: input, output: output, inputUID: inputUID, outputUID: outputUID)
@@ -125,12 +133,15 @@ final class CoreAudioBluetoothMic: BluetoothMicHardware {
         return Int(bytes) / MemoryLayout<AudioStreamID>.size
     }
 
+    func inputIsIdle(_ route: BluetoothMicRoute) -> Bool {
+        number(route.input, kAudioDevicePropertyDeviceIsRunningSomewhere) == 0
+    }
+
     func startIdleInput(_ route: BluetoothMicRoute) -> Bool {
         let input = route.input
         // Restrict this to the split, single-stream layout. The fixed-size
         // CoreAudio usage struct has room for exactly one stream flag.
         guard idleInput == nil, stereoReady(route),
-              number(input, kAudioDevicePropertyDeviceIsRunningSomewhere) == 0,
               streamCount(input, scope: kAudioDevicePropertyScopeInput) == 1,
               streamCount(input, scope: kAudioDevicePropertyScopeOutput) == 0 else { return false }
         var id: AudioDeviceIOProcID?
@@ -157,13 +168,17 @@ final class CoreAudioBluetoothMic: BluetoothMicHardware {
     }
 
     func releaseStereo(_ route: BluetoothMicRoute) -> Bool {
-        // Device IDs may have been recycled after a disconnect.
-        guard uid(route.output) == route.outputUID else { return true }
-        // The output may outlive the input. Only restore our own profile, and
-        // never switch it underneath a live call.
-        guard number(route.output, Self.profile) == Self.sco else { return true }
-        if uid(route.input) == route.inputUID,
-           number(route.input, kAudioDevicePropertyDeviceIsRunningSomewhere) != 0 { return false }
-        return setFormat(route.output, enabled: false)
+        guard let output = deviceID(for: route.outputUID) else { return false }
+        guard output == route.output else { return true }
+        guard let profile = number(output, Self.profile) else { return false }
+        guard profile == Self.sco else { return true }
+
+        // Wait for calls and playback. The output can outlive its paired input.
+        guard let input = deviceID(for: route.inputUID),
+              input == kAudioObjectUnknown || number(input, kAudioDevicePropertyDeviceIsRunningSomewhere) == 0,
+              number(output, kAudioDevicePropertyDeviceIsRunningSomewhere) == 0,
+              setFormat(output, enabled: false) else { return false }
+        // The HAL accepts a request before the profile necessarily changes.
+        return number(output, Self.profile) == Self.a2dp
     }
 }

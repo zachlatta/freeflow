@@ -27,7 +27,8 @@ final class BluetoothMicWarmup: @unchecked Sendable {
     private func refresh() {
         let authorized = selection != nil && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
         let delay = session.update(selection: authorized ? selection : nil, recording: recording)
-        status.send(selection != nil && !authorized ? .needsPermission : session.status)
+        let current = selection != nil && !authorized ? .needsPermission : session.status
+        status.send(session.isReleasing ? .releasing : current)
         guard selection != nil || session.isReleasing else {
             timer?.cancel()
             timer = nil
@@ -49,7 +50,7 @@ final class BluetoothMicWarmup: @unchecked Sendable {
             timer?.cancel()
             timer = nil
             session.shutdown()
-            status.send(.inactive)
+            status.send(session.isReleasing ? .releasing : .inactive)
         }
     }
 }
@@ -58,7 +59,7 @@ final class BluetoothMicWarmup: @unchecked Sendable {
 /// Time is injected so tests can cover asynchronous profile changes without audio.
 final class BluetoothMicSession {
     enum Status: Equatable {
-        case inactive, needsPermission, unavailable, busy, preparing, ready, failed
+        case inactive, needsPermission, unavailable, busy, preparing, ready, failed, releasing
     }
 
     private(set) var status: Status = .inactive
@@ -91,6 +92,11 @@ final class BluetoothMicSession {
             if recording { return 2 }
             if let deadline {
                 if hardware.stereoReady(owned) {
+                    // The HAL can still be draining after stopRunning returns.
+                    guard hardware.inputIsIdle(owned) else {
+                        status = .busy
+                        return 0.2
+                    }
                     self.deadline = nil
                     if hardware.startIdleInput(owned) {
                         status = .ready
@@ -157,7 +163,11 @@ final class BluetoothMicSession {
         status = .inactive
         guard owned != nil else { return }
         if !isReleasing { _ = beginRelease() }
-        Thread.sleep(forTimeInterval: 0.1)
-        _ = finishRelease()
+        // Bound the system notification delay. A busy route stays pending on
+        // wake. Never force a reset over another client just to finish quitting.
+        for _ in 0..<3 where isReleasing {
+            Thread.sleep(forTimeInterval: 0.1)
+            _ = finishRelease()
+        }
     }
 }

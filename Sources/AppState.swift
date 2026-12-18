@@ -660,13 +660,15 @@ final class AppState: ObservableObject, @unchecked Sendable {
 
     private let bluetoothWarmup = BluetoothMicWarmup()
     private var warmupSuspended = false
+    private var warmupRecordingObserver: AnyCancellable?
 
     @Published private(set) var bluetoothMicStatus: BluetoothMicSession.Status = .inactive
 
     private func updateBluetoothMicWarmup() {
         guard !warmupSuspended else { return }
         let enabled = keepBluetoothMicReady && shouldMonitorHotkeys
-        bluetoothWarmup.update(selection: enabled ? selectedMicrophoneID : nil, recording: isRecording)
+        bluetoothWarmup.update(selection: enabled ? selectedMicrophoneID : nil,
+                               recording: isRecording || audioRecorder.isRecording)
     }
 
     func suspendBluetoothMicWarmup() {
@@ -907,6 +909,12 @@ final class AppState: ObservableObject, @unchecked Sendable {
 
         refreshAvailableMicrophones()
         installAudioDeviceObservers()
+        // Stop and cancel clear the UI flag before AVFoundation finishes teardown.
+        // Recheck both flags after the recorder publishes its new value.
+        warmupRecordingObserver = audioRecorder.$isRecording
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.updateBluetoothMicWarmup() }
         bluetoothWarmup.status
             .removeDuplicates()
             .receive(on: DispatchQueue.main)

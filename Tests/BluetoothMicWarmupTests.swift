@@ -25,6 +25,7 @@ enum BluetoothMicWarmupTests {
             return requestSucceeds
         }
         func stereoReady(_ route: BluetoothMicRoute) -> Bool { ready }
+        func inputIsIdle(_ route: BluetoothMicRoute) -> Bool { idle }
         func startIdleInput(_ route: BluetoothMicRoute) -> Bool {
             events.append("start")
             return startSucceeds
@@ -46,6 +47,7 @@ enum BluetoothMicWarmupTests {
 
         testIdleAndOwnership()
         testActiveCaptureAndRelease()
+        testRecordingDuringPreparation()
         testFailures()
         testDisconnect()
     }
@@ -98,6 +100,31 @@ enum BluetoothMicWarmupTests {
         TestSupport.expectEqual(hw.events, ["request", "start", "stop", "release", "release"])
         TestSupport.expect(!session.isReleasing, "Release must finish")
         TestSupport.expectEqual(session.status, .inactive)
+    }
+
+    private static func testRecordingDuringPreparation() {
+        let hw = Hardware()
+        let session = BluetoothMicSession(hardware: hw)
+        let now = ContinuousClock.now
+        for _ in 0..<2 { session.update(selection: "default", recording: false, now: now) }
+        hw.ready = true
+        hw.idle = false
+        session.update(selection: "default", recording: true, now: now)
+        let stopped = now.advanced(by: .seconds(5))
+        session.update(selection: "default", recording: false, now: stopped)
+        TestSupport.expectEqual(session.status, .busy)
+        TestSupport.expectEqual(hw.events, ["request"])
+        hw.idle = true
+        session.update(selection: "default", recording: false, now: stopped.advanced(by: .milliseconds(200)))
+        TestSupport.expectEqual(session.status, .ready)
+        TestSupport.expectEqual(hw.events, ["request", "start"])
+
+        hw.releaseSucceeds = false
+        session.shutdown()
+        TestSupport.expect(session.isReleasing, "Keep unresolved cleanup across sleep")
+        hw.releaseSucceeds = true
+        session.update(selection: nil, recording: false)
+        TestSupport.expect(!session.isReleasing, "Confirm cleanup on wake even if disabled")
     }
 
     private static func testFailures() {
