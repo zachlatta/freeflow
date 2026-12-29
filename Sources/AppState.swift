@@ -618,6 +618,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
     @Published var hasAccessibility = false {
         didSet {
             if !hasAccessibility { pendingEditModeActivation?.cancel() }
+            // Shortcuts cannot start without access, so start them once it is granted.
+            if hasAccessibility, !oldValue { restartHotkeyMonitoring() }
         }
     }
     @Published var hotkeyMonitoringErrorMessage: String?
