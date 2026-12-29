@@ -36,7 +36,11 @@ struct RecordingCaptureTiming {
         return ReadyEvent(generation: generation, instant: startedAt)
     }
 
+    func isCurrent(generation: UInt64) -> Bool {
+        self.generation == generation
+    }
+
     func isCurrent(_ event: ReadyEvent) -> Bool {
-        startedAt != nil && event.generation == generation
+        startedAt != nil && isCurrent(generation: event.generation)
     }
 }

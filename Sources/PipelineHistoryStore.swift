@@ -5,9 +5,17 @@ final class PipelineHistoryStore {
     private let container: NSPersistentContainer
     private let isStoreLoaded: Bool
 
-    init() {
+    init(inMemory: Bool = false) {
         let model = Self.makeModel()
         container = NSPersistentContainer(name: "PipelineHistory", managedObjectModel: model)
+
+        if inMemory {
+            let description = NSPersistentStoreDescription()
+            description.type = NSInMemoryStoreType
+            container.persistentStoreDescriptions = [description]
+            isStoreLoaded = Self.loadPersistentStoresSynchronously(container: container) == nil
+            return
+        }
 
         var storeURL: URL?
         if let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
@@ -79,8 +87,25 @@ final class PipelineHistoryStore {
         return try trim(to: maxCount)
     }
 
-    func update(_ item: PipelineHistoryItem) throws {
-        guard isStoreLoaded else { return }
+    enum RetryResult: Equatable {
+        case noText
+        case removed
+        case saved(String)
+    }
+
+    /// Keep a failed run retryable until there is text to recover. Only a committed
+    /// update can supply text for Paste Again and the clipboard.
+    func commitRetry(_ item: PipelineHistoryItem) throws -> RetryResult {
+        let text = item.postProcessedTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return .noText }
+        guard try update(item) else { return .removed }
+        return .saved(text)
+    }
+
+    @discardableResult
+    func update(_ item: PipelineHistoryItem) throws -> Bool {
+        guard isStoreLoaded else { return false }
+        var updated = false
 
         var thrownError: Error?
         container.viewContext.performAndWait {
@@ -102,11 +127,13 @@ final class PipelineHistoryStore {
                 entity.contextBundleIdentifier = item.contextBundleIdentifier
                 entity.contextWindowTitle = item.contextWindowTitle
                 try saveContext()
+                updated = true
             } catch {
                 thrownError = error
             }
         }
         if let thrownError { throw thrownError }
+        return updated
     }
 
     func delete(id: UUID) throws -> String? {

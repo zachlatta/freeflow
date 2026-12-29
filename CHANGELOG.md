@@ -8,6 +8,33 @@ This project uses semantic versioning for public releases. Use `MAJOR.MINOR.PATC
 - `MINOR` changes add user-visible features and improvements.
 - `PATCH` changes fix bugs, polish existing behavior, or make small internal improvements.
 
+## [1.4.0] - 2026-12-17
+
+### Added
+
+- Double-tap Hold to Talk to keep recording hands-free, then press it again to stop. Enable this in Settings.
+- Choose cleanup or exact wording separately for Hold to Talk and Tap to Toggle.
+- Turn off active window context to skip screenshots and context requests for new dictations.
+- Enable Insert into the original field to send text back to the field where you started dictating, even after switching apps.
+
+### Improved
+
+- Cleanup better respects your selected dictation language and keeps short replies like “yes.”
+- FreeFlow validates provider settings together before saving and retries without the temperature setting when a model rejects it.
+- FreeFlow filters more standalone subtitle credits from silent recordings when the transcription provider supplies silence estimates. It leaves mixed speech intact.
+
+### Fixed
+
+- A single toggle press now stops a recording started from the menu bar.
+- The recording waveform stays flat during silence and still responds to quiet speech.
+- Setup and Advanced Provider Settings keep navigation buttons within reach on smaller screens.
+- Extremely large timeout settings and rate-limit responses no longer crash FreeFlow.
+- When cleanup copies a long passage from its instructions or window context, FreeFlow uses the original dictation instead.
+- If cleanup marks a long dictation as empty, FreeFlow tries a fallback model when available and keeps the original text if cleanup still fails.
+- If realtime transcription stalls after recording stops, FreeFlow switches to file transcription after 10 seconds.
+- Edit Mode more reliably detects selected text in Chrome and Electron apps. In VS Code, set Editor: Accessibility Support to Auto or On so FreeFlow can read your selection.
+- During migration, FreeFlow keeps the old Keychain entry if it cannot save and verify the replacement.
+
 ## [1.3.1] - 2026-10-09
 
 ### Fixed

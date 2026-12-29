@@ -1393,9 +1393,33 @@ struct GeneralSettingsView: View {
                     )
                 }
             }
+
+            if #available(macOS 26, *) {
+                Toggle("Keep AirPods mic ready", isOn: $appState.keepBluetoothMicReady)
+                if appState.keepBluetoothMicReady || appState.bluetoothMicStatus == .releasing {
+                    Text(bluetoothMicStatusText)
+                        .font(.caption.weight(.medium))
+                }
+                Text("For faster starts, use the same supported headset for input and output. FreeFlow keeps the Bluetooth connection open without recording between dictations. This can affect playback and battery life.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
         .onAppear {
             appState.refreshAvailableMicrophones()
+        }
+    }
+
+    private var bluetoothMicStatusText: String {
+        switch appState.bluetoothMicStatus {
+        case .inactive: return "Waiting for a headset."
+        case .releasing: return "Waiting to restore headset playback."
+        case .needsPermission: return "Microphone permission is required."
+        case .unavailable: return "No matching headset with stereo microphone support."
+        case .busy: return "Waiting for the headset to be idle."
+        case .preparing: return "Preparing the microphone…"
+        case .ready: return "Microphone ready at 48 kHz."
+        case .failed: return "Warmup unavailable. Normal dictation still works."
         }
     }
 
@@ -1668,7 +1692,7 @@ struct PromptsSettingsView: View {
             && appState.customSystemPromptLastModified < PostProcessingService.defaultSystemPromptDate
 
         return VStack(alignment: .leading, spacing: 10) {
-            Text("Controls how raw transcriptions are cleaned up.")
+            Text("Controls how raw transcriptions are cleaned up. Even with a custom prompt, an EMPTY reply for a long dictation can trigger a retry or paste the original text.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
@@ -1877,8 +1901,11 @@ struct PromptsSettingsView: View {
                     customSystemPrompt: customPrompt
                 )
                 await MainActor.run {
+                    if result.rejectedPromptEcho {
+                        systemTestError = "Cleanup repeated part of the request. Showing the original dictation."
+                    }
                     systemTestOutput = result.transcript
-                    systemTestPrompt = result.prompt
+                    systemTestPrompt = result.prompt.isEmpty ? nil : result.prompt
                     systemTestRunning = false
                 }
             } catch {

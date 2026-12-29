@@ -41,6 +41,12 @@ FreeFlow is a free Mac dictation app inspired by [Wispr Flow](https://wisprflow.
 - **Custom vocabulary:** Add names, jargon, and project-specific words that FreeFlow should preserve during cleanup.
 - **OpenAI-compatible providers:** Use Groq by default, or configure a custom model and API URL in settings.
 
+## Faster AirPods startup
+
+On macOS 26 or later, select the same supported AirPods for input and output, then enable **Settings → General → Microphone → Keep AirPods mic ready**. This is off by default and requires existing microphone permission. Pause playback briefly so FreeFlow can request a 48 kHz stereo connection. FreeFlow leaves a connection already in use by a call or another utility alone.
+
+Between dictations, FreeFlow keeps the Bluetooth link open with the audio stream disabled. This can increase battery use, affect playback, and cause macOS to show microphone activity. Turning the setting off stops the idle microphone. FreeFlow waits for calls and playback to finish before restoring the Bluetooth mode. Restoration on quit is best effort. A busy headset, a pending Bluetooth switch, or a driver error can prevent FreeFlow from confirming the reset before exit. Unsupported routes still use normal dictation. The optional stereo switch relies on undocumented Bluetooth properties that may change with macOS. See [Airband attribution](ThirdPartyNotices.md).
+
 ## Edit Mode
 
 Edit Mode lets you highlight existing text and transform it with a spoken instruction, like "make this shorter" or "turn this into bullets." Enable it in settings, then use your normal dictation shortcut on selected text, or choose Manual mode to require an extra modifier key.

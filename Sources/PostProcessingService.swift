@@ -16,7 +16,7 @@ enum PostProcessingError: LocalizedError {
         case .requestFailed(let statusCode, let details):
             "Post-processing failed with status \(statusCode): \(details)"
         case .rateLimited(let model, let retryAfter):
-            "Model \(model) rate-limited — retry in \(Int(retryAfter))s"
+            "Model \(model) rate-limited — retry in \(Self.wholeSeconds(retryAfter))s"
         case .invalidResponse(let details):
             "Invalid post-processing response: \(details)"
         case .invalidInput(let details):
@@ -29,11 +29,38 @@ enum PostProcessingError: LocalizedError {
             "Post-processing output looked like it answered the transcript instead of cleaning it"
         }
     }
+
+    /// Whole seconds for display. `Int(_:)` traps on NaN, infinity and values beyond `Int`.
+    private static func wholeSeconds(_ seconds: TimeInterval) -> Int {
+        guard seconds.isFinite, seconds > 0 else { return 0 }
+        return seconds < Double(Int.max) ? Int(seconds) : Int.max
+    }
+}
+
+enum CleanupOutcome {
+    case succeeded
+    case rawFallback
+
+    func statusMessage(isRetry: Bool) -> String {
+        switch self {
+        case .succeeded:
+            return isRetry ? "Post-processing succeeded (retried)" : "Post-processing succeeded"
+        case .rawFallback:
+            return isRetry
+                ? "Post-processing failed on retry, using raw transcript"
+                : "Post-processing failed, using raw transcript"
+        }
+    }
 }
 
 struct PostProcessingResult {
     let transcript: String
     let prompt: String
+    var rejectedPromptEcho = false
+
+    var cleanupOutcome: CleanupOutcome {
+        rejectedPromptEcho ? .rawFallback : .succeeded
+    }
 }
 
 final class PostProcessingService {
@@ -146,8 +173,7 @@ Behavior:
     private let defaultModelReasoningEffort = "low"
     private let postProcessingMaxCompletionTokens = 4096
     private var postProcessingTimeoutSeconds: TimeInterval {
-        let override = UserDefaults.standard.double(forKey: "post_processing_timeout_seconds")
-        return override > 0 ? override : 20
+        ConfiguredTimeout.seconds(forKey: "post_processing_timeout_seconds", defaultSeconds: 20)
     }
 
     init(
@@ -195,7 +221,7 @@ Behavior:
             }
 
             group.addTask {
-                try await Task.sleep(nanoseconds: UInt64(timeoutSeconds * 1_000_000_000))
+                try await Task.sleep(nanoseconds: ConfiguredTimeout.nanoseconds(for: timeoutSeconds))
                 throw PostProcessingError.requestTimedOut(timeoutSeconds)
             }
 
@@ -248,7 +274,7 @@ Behavior:
             }
 
             group.addTask {
-                try await Task.sleep(nanoseconds: UInt64(timeoutSeconds * 1_000_000_000))
+                try await Task.sleep(nanoseconds: ConfiguredTimeout.nanoseconds(for: timeoutSeconds))
                 throw PostProcessingError.requestTimedOut(timeoutSeconds)
             }
 
@@ -300,7 +326,7 @@ Behavior:
             }
 
             group.addTask {
-                try await Task.sleep(nanoseconds: UInt64(timeoutSeconds * 1_000_000_000))
+                try await Task.sleep(nanoseconds: ConfiguredTimeout.nanoseconds(for: timeoutSeconds))
                 throw PostProcessingError.requestTimedOut(timeoutSeconds)
             }
 
@@ -611,7 +637,29 @@ Model: \(model)
             throw PostProcessingError.emptyOutput
         }
 
+        // Reject copied request material before it can reach paste or processed history.
+        // Keep the raw dictation without another provider request, even with the optional
+        // instruction-execution heuristic disabled or an output language selected.
+        if TranscriptOutputSanitizer.echoesPrompt(
+            output: content,
+            rawTranscript: transcript,
+            promptParts: [systemPrompt, userMessage]
+        ) {
+            return PostProcessingResult(
+                transcript: transcript.trimmingCharacters(in: .whitespacesAndNewlines),
+                // Do not retain the assembled request in live or retried history.
+                prompt: "",
+                rejectedPromptEcho: true
+            )
+        }
+
         let sanitizedTranscript = TranscriptOutputSanitizer.postProcessedTranscript(content)
+        if sanitizedTranscript.isEmpty,
+           TranscriptOutputSanitizer.shouldDistrustEmptyCleanup(rawTranscript: transcript) {
+            // Treat it like empty output: the fallback model gets one try, and if that also
+            // fails the caller inserts the raw transcript instead of nothing.
+            throw PostProcessingError.emptyOutput
+        }
         if instructionExecutionGuardEnabled && TranscriptOutputSanitizer.appearsToHaveExecutedInstruction(
             rawTranscript: transcript,
             cleanedTranscript: sanitizedTranscript,

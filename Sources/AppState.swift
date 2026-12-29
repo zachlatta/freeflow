@@ -198,7 +198,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
         case muted(previouslyMuted: Bool)
     }
 
-    private let apiKeyStorageKey = "groq_api_key"
+    private let apiKeyStorageKey = AppSettingsStorage.legacyAccount
     private let apiBaseURLStorageKey = "api_base_url"
     private let transcriptionModelStorageKey = "transcription_model"
     private let transcriptionAPIURLStorageKey = "transcription_api_url"
@@ -393,6 +393,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
         didSet {
             UserDefaults.standard.set(isCommandModeEnabled, forKey: commandModeEnabledStorageKey)
             restartHotkeyMonitoring()
+            updateInsertionAccessibilityPreparation()
         }
     }
 
@@ -606,6 +607,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
         didSet {
             guard oldValue != isRecording else { return }
             AppState.writeRecordingStateFlag(isRecording)
+            updateBluetoothMicWarmup()
         }
     }
     @Published var isTranscribing = false
@@ -613,7 +615,11 @@ final class AppState: ObservableObject, @unchecked Sendable {
     @Published var lastTranscript: String = ""
     @Published var errorMessage: String?
     @Published var statusText: String = "Ready"
-    @Published var hasAccessibility = false
+    @Published var hasAccessibility = false {
+        didSet {
+            if !hasAccessibility { pendingEditModeActivation?.cancel() }
+        }
+    }
     @Published var hotkeyMonitoringErrorMessage: String?
     @Published var isDebugOverlayActive = false
     @Published var selectedSettingsTab: SettingsTab? = .general
@@ -640,9 +646,40 @@ final class AppState: ObservableObject, @unchecked Sendable {
     @Published var selectedMicrophoneID: String {
         didSet {
             UserDefaults.standard.set(selectedMicrophoneID, forKey: selectedMicrophoneStorageKey)
+            updateBluetoothMicWarmup()
         }
     }
     @Published var availableMicrophones: [AudioDevice] = []
+
+    @Published var keepBluetoothMicReady = UserDefaults.standard.bool(forKey: BluetoothMicWarmup.preferenceKey) {
+        didSet {
+            UserDefaults.standard.set(keepBluetoothMicReady, forKey: BluetoothMicWarmup.preferenceKey)
+            updateBluetoothMicWarmup()
+        }
+    }
+
+    private let bluetoothWarmup = BluetoothMicWarmup()
+    private var warmupSuspended = false
+    private var warmupRecordingObserver: AnyCancellable?
+
+    @Published private(set) var bluetoothMicStatus: BluetoothMicSession.Status = .inactive
+
+    private func updateBluetoothMicWarmup() {
+        guard !warmupSuspended else { return }
+        let enabled = keepBluetoothMicReady && shouldMonitorHotkeys
+        bluetoothWarmup.update(selection: enabled ? selectedMicrophoneID : nil,
+                               recording: isRecording || audioRecorder.isRecording)
+    }
+
+    func suspendBluetoothMicWarmup() {
+        warmupSuspended = true
+        bluetoothWarmup.shutdown()
+    }
+
+    func resumeBluetoothMicWarmup() {
+        warmupSuspended = false
+        updateBluetoothMicWarmup()
+    }
 
     let audioRecorder = AudioRecorder()
     let hotkeyManager = HotkeyManager()
@@ -667,6 +704,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
     private var activeRecordingTriggerMode: RecordingTriggerMode?
     private var activeTextInsertionTarget: AppTextInsertionTarget?
     private var insertionAccessibilityCancellable: AnyCancellable?
+    private var pendingEditModeActivation: LazyAccessibilityRequest?
     private let insertionAccessibilityQueue = DispatchQueue(label: "FreeFlow.insertion-accessibility", qos: .utility)
     private var activeOriginalFieldInsertionEnabled = false
     private var textInsertionTargetID: UUID?
@@ -871,6 +909,16 @@ final class AppState: ObservableObject, @unchecked Sendable {
 
         refreshAvailableMicrophones()
         installAudioDeviceObservers()
+        // Stop and cancel clear the UI flag before AVFoundation finishes teardown.
+        // Recheck both flags after the recorder publishes its new value.
+        warmupRecordingObserver = audioRecorder.$isRecording
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.updateBluetoothMicWarmup() }
+        bluetoothWarmup.status
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .assign(to: &$bluetoothMicStatus)
 
         if shortcuts.didUpdateHoldStoredValue {
             persistShortcut(shortcuts.hold, key: holdShortcutStorageKey)
@@ -907,6 +955,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
     }
 
     deinit {
+        bluetoothWarmup.shutdown()
         removeAudioDeviceObservers()
         AppState.writeRecordingStateFlag(false)
     }
@@ -1387,21 +1436,17 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         contextBundleIdentifier: item.contextBundleIdentifier,
                         contextWindowTitle: item.contextWindowTitle
                     )
-                    do {
-                        try pipelineHistoryStore.update(updatedItem)
+                    PipelineHistoryRetry.finish(
+                        commit: { try pipelineHistoryStore.commitRetry(updatedItem) },
+                        errorMessage: &errorMessage
+                    ) { text in
                         pipelineHistory = pipelineHistoryStore.loadAllHistory()
                         // Read the clipboard on the main actor, before it is overwritten below.
-                        let trimmedRetryTranscript = Self.insertionText(
-                            for: finalTranscript.trimmingCharacters(in: .whitespacesAndNewlines),
-                            outcome: result.outcome
-                        )
-                        if !trimmedRetryTranscript.isEmpty {
-                            lastTranscript = trimmedRetryTranscript
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(trimmedRetryTranscript, forType: .string)
-                        }
-                    } catch {
-                        errorMessage = "Failed to save retry result: \(error.localizedDescription)"
+                        let insertionTranscript = Self.insertionText(for: text, outcome: result.outcome)
+                        guard !insertionTranscript.isEmpty else { return }
+                        lastTranscript = insertionTranscript
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(insertionTranscript, forType: .string)
                     }
                     retryingItemIDs.remove(item.id)
                 }
@@ -1789,6 +1834,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
 
     func startHotkeyMonitoring() {
         shouldMonitorHotkeys = true
+        updateBluetoothMicWarmup()
         updateInsertionAccessibilityPreparation()
         hotkeyManager.onShortcutEvent = { [weak self] event in
             DispatchQueue.main.async {
@@ -1802,13 +1848,18 @@ final class AppState: ObservableObject, @unchecked Sendable {
     }
 
     private func updateInsertionAccessibilityPreparation() {
+        pendingEditModeActivation?.cancel()
         insertionAccessibilityCancellable = nil
-        guard shouldMonitorHotkeys, originalFieldInsertionEnabled else { return }
+        guard shouldMonitorHotkeys, originalFieldInsertionEnabled || isCommandModeEnabled else { return }
         insertionAccessibilityCancellable = NSWorkspace.shared.notificationCenter
             .publisher(for: NSWorkspace.didActivateApplicationNotification)
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.prepareForegroundApplicationForInsertion() }
+            .sink { [weak self] _ in
+                self?.prepareForegroundApplicationForInsertion()
+                self?.prepareForegroundApplicationForEditMode()
+            }
         prepareForegroundApplicationForInsertion()
+        prepareForegroundApplicationForEditMode()
     }
 
     /// A role query lets Electron expose its editor before the start-time snapshot, without reading text.
@@ -1821,8 +1872,26 @@ final class AppState: ObservableObject, @unchecked Sendable {
         }
     }
 
+    /// Opts Chromium/Electron into their lazy trees on activation, so the shortcut's selection read
+    /// never has to wait for the tree to build.
+    private func prepareForegroundApplicationForEditMode(matching snapshot: AppSelectionSnapshot? = nil) {
+        pendingEditModeActivation?.cancel()
+        guard shouldMonitorHotkeys, isCommandModeEnabled, AXIsProcessTrusted(),
+              let app = NSWorkspace.shared.frontmostApplication,
+              snapshot == nil || app.bundleIdentifier == snapshot?.bundleIdentifier else { return }
+        let pid = app.processIdentifier
+        guard pid > 0 else { return }
+        let request = LazyAccessibilityRequest()
+        pendingEditModeActivation = request
+        LazyAccessibilityActivation.prepare(
+            app: app, processIdentifier: pid, request: request, queue: insertionAccessibilityQueue
+        )
+    }
+
     func stopHotkeyMonitoring() {
         shouldMonitorHotkeys = false
+        updateBluetoothMicWarmup()
+        pendingEditModeActivation?.cancel()
         insertionAccessibilityCancellable = nil
         hotkeyMonitoringErrorMessage = nil
         hotkeyManager.onShortcutEvent = nil
@@ -2045,6 +2114,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
         textInsertionTargetID = nil
         cancelPendingShortcutStart(resetMode: false)
         pendingSelectionSnapshot = contextService.collectSelectionSnapshot(captureInsertionTarget: originalFieldInsertionEnabled)
+        rearmLazyAccessibilityTreeIfSelectionMissing(pendingSelectionSnapshot)
         pendingManualCommandInvocation = hotkeyManager.currentPressedModifiers.contains(
             commandModeManualModifier.shortcutModifier
         )
@@ -2071,6 +2141,12 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 self.startRecording(triggerMode: pendingMode, cleanupOrigin: .shortcut(pendingMode))
             }
         }
+    }
+
+    /// An unreadable selection means the tree was not ready; re-opt in asynchronously for the next press.
+    private func rearmLazyAccessibilityTreeIfSelectionMissing(_ snapshot: AppSelectionSnapshot?) {
+        guard let snapshot, snapshot.selectedText == nil else { return }
+        prepareForegroundApplicationForEditMode(matching: snapshot)
     }
 
     private func cancelPendingShortcutStart(resetMode: Bool = true) {
@@ -2491,7 +2567,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 try self.audioRecorder.startRecording(deviceUID: deviceUID, timingGeneration: timingGeneration)
                 os_log(.info, log: recordingLog, "audioRecorder.startRecording() done: %.3fms", (CFAbsoluteTimeGetCurrent() - t0) * 1000)
                 DispatchQueue.main.async { [self] in
-                    guard self.isRecording, self.activeRecordingTriggerMode != nil else { return }
+                    guard self.audioRecorder.isCurrentRecordingAttempt(timingGeneration),
+                          self.isRecording, self.activeRecordingTriggerMode != nil else { return }
                     if self.contextCaptureEnabled {
                         self.startContextCapture()
                     }
@@ -2503,6 +2580,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 }
             } catch {
                 DispatchQueue.main.async {
+                    guard self.audioRecorder.isCurrentRecordingAttempt(timingGeneration) else { return }
                     self.cancelRecordingInitializationTimer()
                     guard self.isRecording || self.activeRecordingTriggerMode != nil else { return }
                     self.handleRecordingFailure(error)
@@ -2687,8 +2765,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
     private enum TranscriptProcessingOutcome {
         case skippedEmptyRawTranscript
         case voiceMacro(command: String)
-        case postProcessingSucceeded
-        case postProcessingFailedFallback
+        case cleanup(CleanupOutcome)
         case preservedExactWording
         case preservedExactWordingTranslated
         case preservedExactWordingTranslationFailedFallback
@@ -2701,12 +2778,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 return "Skipped macros and post-processing for empty raw transcript"
             case .voiceMacro(let command):
                 return "Voice macro used: \(command)"
-            case .postProcessingSucceeded:
-                return isRetry ? "Post-processing succeeded (retried)" : "Post-processing succeeded"
-            case .postProcessingFailedFallback:
-                return isRetry
-                    ? "Post-processing failed on retry, using raw transcript"
-                    : "Post-processing failed, using raw transcript"
+            case .cleanup(let outcome):
+                return outcome.statusMessage(isRetry: isRetry)
             case .preservedExactWording:
                 return "Preserved exact wording, skipped post-processing"
             case .preservedExactWordingTranslated:
@@ -2811,10 +2884,10 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 dictationLanguage: dictationLanguage,
                 contextSummaryProvider: contextSummaryProvider
             )
-            return (result.transcript, .postProcessingSucceeded, result.prompt)
+            return (result.transcript, .cleanup(result.cleanupOutcome), result.prompt)
         } catch {
             os_log(.error, log: recordingLog, "Post-processing failed: %{public}@", error.localizedDescription)
-            return (trimmedRawTranscript, .postProcessingFailedFallback, "")
+            return (trimmedRawTranscript, .cleanup(.rawFallback), "")
         }
     }
 
@@ -2827,22 +2900,9 @@ final class AppState: ObservableObject, @unchecked Sendable {
         fileService: TranscriptionService,
         fileURL: URL
     ) async throws -> String {
-        if let realtimeService {
-            do {
-                try Task.checkCancellation()
-                return try await withTaskCancellationHandler {
-                    try await realtimeService.commitAndAwaitFinal()
-                } onCancel: {
-                    realtimeService.cancel()
-                }
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                try Task.checkCancellation()
-                return try await fileService.transcribe(fileURL: fileURL)
-            }
+        try await RealtimeTranscriptFallback.resolve(realtime: realtimeService) {
+            try await fileService.transcribe(fileURL: fileURL)
         }
-        return try await fileService.transcribe(fileURL: fileURL)
     }
 
     private func stopAndTranscribe() {
@@ -3038,7 +3098,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
 
                         let shouldPersistRawDictationFallback: Bool
                         switch result.outcome {
-                        case .postProcessingFailedFallback,
+                        case .cleanup(.rawFallback),
                              .preservedExactWordingTranslationFailedFallback:
                             shouldPersistRawDictationFallback = !trimmedFinalTranscript.isEmpty
                         default:
