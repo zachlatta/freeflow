@@ -16,6 +16,7 @@ struct FreeFlowTests {
         PipelineHistoryRetryTests.run()
         SetupWindowLayoutTests.run()
         ShortcutCleanupPreferenceTests.run()
+        ShortcutPermissionTests.run()
         OriginalFieldInsertionPreferenceTests.run()
         ShortcutCoreTests.run()
         SemanticVersionTests.run()

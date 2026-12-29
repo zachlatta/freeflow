@@ -66,3 +66,32 @@ File.open(output_path, "a") do |file|
   }
   SWIFT
 end
+
+# The real permission observer and shortcut restart, with a fake shortcut manager.
+def copied_block(lines, pattern)
+  start = lines.index { |line| line.match?(pattern) }
+  abort "missing #{pattern.source}" unless start
+  finish = ((start + 1)...lines.length).find { |index| lines[index] == "    }\n" }
+  lines[start..finish].join
+end
+access = copied_block(lines, /^    @Published var hasAccessibility = false \{/).sub("@Published ", "")
+restart = copied_block(lines, /^    private func restartHotkeyMonitoring\(\)/).sub("private ", "")
+File.open(output_path, "a") do |file|
+  file.write(<<~SWIFT)
+
+  import os.log
+  private let recordingLog = OSLog.disabled
+
+  final class TestShortcutPermissionState {
+      let hotkeyManager = TestHotkeyManager()
+      let activeShortcutConfiguration = "synthetic shortcut"
+      var shouldMonitorHotkeys = true
+      var isCapturingShortcut = false
+      var isAwaitingMicrophonePermission = false
+      var hotkeyMonitoringErrorMessage: String?
+      var pendingEditModeActivation: Task<Void, Never>?
+  #{access}
+  #{restart}
+  }
+  SWIFT
+end
