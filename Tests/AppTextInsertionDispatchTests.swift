@@ -33,6 +33,38 @@ enum AppTextInsertionDispatchTests {
         testFocusedUnsupportedUnreadableTargetSkipsEnter()
         testDelayedEnterCancelsForNewSession()
         testDisabledOriginalFieldUsesCurrentFieldPaste()
+        testDispatchInsertsTextExactlyAsGiven()
+        testPasteAgainAddsSpacingOnlyToDictation()
+    }
+
+    private static func testDispatchInsertsTextExactlyAsGiven() {
+        // The caller decides on dictation spacing, so copied text ending in
+        // punctuation must reach every insertion path unchanged.
+        for useOriginalField in [false, true] {
+            let fixture = makeFixture(focused: true)
+            fixture.state.testDispatchInsertion("Synthetic!", target: fixture.target,
+                                                shouldPressEnter: false, useOriginalField: useOriginalField)
+            TestDispatchQueue.runAll()
+            TestSupport.expectEqual(fixture.state.clipboardWrites, ["Synthetic!"])
+        }
+
+        let background = makeFixture(focused: false)
+        background.target.insertionResult = .inserted
+        background.state.testDispatchInsertion("Synthetic!", target: background.target,
+                                               shouldPressEnter: false, useOriginalField: true)
+        TestDispatchQueue.runAll()
+        TestSupport.expectEqual(background.target.insertedTexts, ["Synthetic!"])
+    }
+
+    private static func testPasteAgainAddsSpacingOnlyToDictation() {
+        for (isLiteral, expected) in [(false, "Synthetic! "), (true, "Synthetic!")] {
+            let fixture = makeFixture(focused: true)
+            fixture.state.lastTranscript = "Synthetic!"
+            fixture.state.lastTranscriptIsLiteral = isLiteral
+            fixture.state.copyLastTranscriptToPasteboard()
+            TestDispatchQueue.runAll()
+            TestSupport.expectEqual(fixture.state.clipboardWrites, [expected])
+        }
     }
 
     private static func testAccessibilityPreparationRequiresEnabledMonitoringAndPermission() {
@@ -608,7 +640,10 @@ final class TestInsertionState {
     var statusText = ""
     var preserveClipboard = false
     var keepDictationInClipboardHistory = false
-    var clipboardWriteCount = 0
+    var lastTranscript = ""
+    var lastTranscriptIsLiteral = false
+    var clipboardWrites: [String] = []
+    var clipboardWriteCount: Int { clipboardWrites.count }
     var clipboardRestoreCount = 0
     var pasteCalls: [pid_t?] = []
     var enterCalls: [pid_t?] = []
@@ -632,8 +667,8 @@ final class TestInsertionState {
     func pasteAtCursor(processIdentifier: pid_t? = nil) { pasteCalls.append(processIdentifier) }
     func pressEnter(processIdentifier: pid_t? = nil) { enterCalls.append(processIdentifier) }
 
-    func writeTranscriptToPasteboard(_ transcript: String) -> TestPendingClipboardRestore? {
-        clipboardWriteCount += 1
+    func writeTextToPasteboard(_ text: String) -> TestPendingClipboardRestore? {
+        clipboardWrites.append(text)
         let pending = preserveClipboard ? TestPendingClipboardRestore(state: self) : nil
         afterClipboardWrite?()
         return pending
@@ -673,7 +708,8 @@ final class TestInsertionTarget {
     var selection: NSRange?
     var isMinimized = false
     var insertionResult: AppTextInsertionResult = .notInserted
-    var insertCallCount = 0
+    var insertedTexts: [String] = []
+    var insertCallCount: Int { insertedTexts.count }
     var focusCallCount = 0
     var selectionRestoreCount = 0
     var minimizeChangeCount = 0
@@ -712,7 +748,7 @@ final class TestInsertionTarget {
     }
 
     func insert(_ text: String, isCurrent: @escaping () -> Bool, completion: @escaping (AppTextInsertionResult) -> Void) {
-        insertCallCount += 1
+        insertedTexts.append(text)
         completion(isCurrent() ? insertionResult : .unavailable)
     }
 

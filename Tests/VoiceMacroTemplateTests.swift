@@ -9,23 +9,32 @@ enum VoiceMacroTemplateTests {
         testClipboardTextIsInsertedLiterally()
         testInsertionPreservesClipboardWhitespace()
         testInsertionOfClipboardOnlyMacroWithNoTextIsEmpty()
+        testMacroWithoutPlaceholderIsNotAClipboardExpansion()
     }
 
     private static func testInsertionPreservesClipboardWhitespace() {
-        TestSupport.expectEqual(
-            VoiceMacroTemplate.expandForInsertion("{{clipboard}}") { "    indented();\n" },
-            "    indented();\n"
-        )
-        TestSupport.expectEqual(
-            VoiceMacroTemplate.expandForInsertion("Synthetic static text") { "unused" },
-            "Synthetic static text"
-        )
+        let insertion = VoiceMacroTemplate.insertion(for: "{{clipboard}}") { "    indented();\n" }
+        TestSupport.expectEqual(insertion.text, "    indented();\n")
+        TestSupport.expectEqual(insertion.isClipboardExpansion, true)
+        TestSupport.expectEqual(insertion.isEmptyClipboardExpansion, false)
     }
 
     private static func testInsertionOfClipboardOnlyMacroWithNoTextIsEmpty() {
-        TestSupport.expectEqual(VoiceMacroTemplate.expandForInsertion("{{clipboard}}") { nil }, "")
-        TestSupport.expectEqual(VoiceMacroTemplate.expandForInsertion("{{clipboard}}") { "" }, "")
-        TestSupport.expectEqual(VoiceMacroTemplate.expandForInsertion(" {{clipboard}} ") { " \n\t" }, "")
+        for clipboard in [nil, "", " \n\t"] as [String?] {
+            let insertion = VoiceMacroTemplate.insertion(for: "{{clipboard}}") { clipboard }
+            TestSupport.expectEqual(insertion.text, "")
+            TestSupport.expectEqual(insertion.isEmptyClipboardExpansion, true)
+        }
+    }
+
+    private static func testMacroWithoutPlaceholderIsNotAClipboardExpansion() {
+        // Includes a blank macro, which must keep the Enter-only behavior.
+        for payload in ["Synthetic static text", ""] {
+            let insertion = VoiceMacroTemplate.insertion(for: payload) { "unused" }
+            TestSupport.expectEqual(insertion.text, payload)
+            TestSupport.expectEqual(insertion.isClipboardExpansion, false)
+            TestSupport.expectEqual(insertion.isEmptyClipboardExpansion, false)
+        }
     }
 
     private static func testPayloadWithoutPlaceholderIsUnchangedAndClipboardIsNotRead() {

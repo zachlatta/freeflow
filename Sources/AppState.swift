@@ -613,6 +613,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
     @Published var isTranscribing = false
     @Published var retryingItemIDs: Set<UUID> = []
     @Published var lastTranscript: String = ""
+    /// True when `lastTranscript` holds copied text that must be pasted without dictation spacing.
+    private var lastTranscriptIsLiteral = false
     @Published var errorMessage: String?
     @Published var statusText: String = "Ready"
     @Published var hasAccessibility = false {
@@ -1442,11 +1444,16 @@ final class AppState: ObservableObject, @unchecked Sendable {
                     ) { text in
                         pipelineHistory = pipelineHistoryStore.loadAllHistory()
                         // Read the clipboard on the main actor, before it is overwritten below.
-                        let insertionTranscript = Self.insertionText(for: text, outcome: result.outcome)
-                        guard !insertionTranscript.isEmpty else { return }
-                        lastTranscript = insertionTranscript
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(insertionTranscript, forType: .string)
+                        let insertion = Self.insertion(for: text, outcome: result.outcome)
+                        guard !insertion.text.isEmpty else { return }
+                        setLastTranscript(insertion.text, isLiteral: insertion.isClipboardExpansion)
+                        if insertion.isClipboardExpansion {
+                            // Copied text may be sensitive, so keep the clipboard-history markers.
+                            _ = writeTextToPasteboard(insertion.text)
+                        } else {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(insertion.text, forType: .string)
+                        }
                     }
                     retryingItemIDs.remove(item.id)
                 }
@@ -2022,7 +2029,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
     /// trigger shortcut to be fully released.
     func copyLastTranscriptToPasteboard() {
         guard !lastTranscript.isEmpty else { return }
-        let pendingClipboardRestore = writeTranscriptToPasteboard(lastTranscript)
+        let text = lastTranscriptIsLiteral ? lastTranscript : transcriptTextForInsertion(lastTranscript)
+        let pendingClipboardRestore = writeTextToPasteboard(text)
         pasteAtCursorWhenShortcutReleased { [weak self] in
             self?.restoreClipboardIfNeeded(pendingClipboardRestore)
         }
@@ -2743,14 +2751,21 @@ final class AppState: ObservableObject, @unchecked Sendable {
     /// Expands Voice Macro placeholders such as `{{clipboard}}` for the text
     /// about to be inserted. Must run before FreeFlow writes the transcript to
     /// the pasteboard, so the user's clipboard is still in place.
-    private static func insertionText(
+    private static func insertion(
         for finalTranscript: String,
         outcome: TranscriptProcessingOutcome
-    ) -> String {
-        guard case .voiceMacro = outcome else { return finalTranscript }
-        return VoiceMacroTemplate.expandForInsertion(finalTranscript) {
+    ) -> VoiceMacroTemplate.Insertion {
+        guard case .voiceMacro = outcome else {
+            return VoiceMacroTemplate.Insertion(text: finalTranscript, isClipboardExpansion: false)
+        }
+        return VoiceMacroTemplate.insertion(for: finalTranscript) {
             NSPasteboard.general.string(forType: .string)
         }
+    }
+
+    private func setLastTranscript(_ text: String, isLiteral: Bool = false) {
+        lastTranscript = text
+        lastTranscriptIsLiteral = isLiteral
     }
 
     private func findMatchingMacro(for transcript: String) -> VoiceMacro? {
@@ -2760,6 +2775,13 @@ final class AppState: ObservableObject, @unchecked Sendable {
         return precomputedMacros.first {
             normalizedTranscript == $0.normalizedCommand
         }?.original
+    }
+
+    /// Edit Mode never runs macros, so a matching phrase there is ordinary text.
+    private func isClipboardMacro(_ transcript: String, intent: SessionIntent) -> Bool {
+        if case .command = intent { return false }
+        guard let macro = findMatchingMacro(for: transcript) else { return false }
+        return VoiceMacroTemplate.containsClipboardPlaceholder(macro.payload)
     }
 
     private enum TranscriptProcessingOutcome {
@@ -3012,10 +3034,14 @@ final class AppState: ObservableObject, @unchecked Sendable {
                     // post-processing runs. If anything after this throws or focus
                     // shifts mid-paste, the Paste Again shortcut still has the raw
                     // text instead of the previous dictation's stale value.
+                    // A clipboard macro needs no recovery, and may insert nothing,
+                    // so it leaves the previous dictation in place until it does.
                     let bootstrapTranscript = parsedTranscript.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !bootstrapTranscript.isEmpty {
                         await MainActor.run { [weak self] in
-                            self?.lastTranscript = bootstrapTranscript
+                            guard let self,
+                                  !self.isClipboardMacro(bootstrapTranscript, intent: sessionIntent) else { return }
+                            self.setLastTranscript(bootstrapTranscript)
                         }
                     }
                     let appContext = await self.contextForTranscription(sessionContext, task: inFlightContextTask)
@@ -3073,20 +3099,14 @@ final class AppState: ObservableObject, @unchecked Sendable {
                             audioFileName: savedAudioFile?.fileName
                         )
                         // History keeps the macro text; placeholders expand only for insertion.
-                        let insertionTranscript = Self.insertionText(
-                            for: trimmedFinalTranscript,
-                            outcome: result.outcome
-                        )
-                        // A macro whose placeholders expanded to nothing (e.g. an
-                        // empty or non-text clipboard) inserts nothing and must not
-                        // press Enter on whatever is already in the field.
-                        let isVoiceMacro: Bool
-                        if case .voiceMacro = result.outcome { isVoiceMacro = true } else { isVoiceMacro = false }
-                        let macroHadNothingToInsert = isVoiceMacro && insertionTranscript.isEmpty
+                        let insertion = Self.insertion(for: trimmedFinalTranscript, outcome: result.outcome)
+                        // A clipboard macro with no text to insert must not press
+                        // Enter on whatever is already in the field.
+                        let macroHadNothingToInsert = insertion.isEmptyClipboardExpansion
                         self.transcriptionTask = nil
                         self.transcribingAudioFileName = nil
                         if !macroHadNothingToInsert {
-                            self.lastTranscript = insertionTranscript
+                            self.setLastTranscript(insertion.text, isLiteral: insertion.isClipboardExpansion)
                         }
                         self.isTranscribing = false
                         self.endCriticalDictationActivity()
@@ -3105,7 +3125,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                             shouldPersistRawDictationFallback = false
                         }
 
-                        if insertionTranscript.isEmpty {
+                        if insertion.text.isEmpty {
                             self.statusText = macroHadNothingToInsert
                                 ? emptyMacroStatusText
                                 : (shouldPressEnterAfterPaste ? enterOnlyStatusText : "Nothing to transcribe")
@@ -3138,7 +3158,10 @@ final class AppState: ObservableObject, @unchecked Sendable {
                             }
 
                             self.insertTranscriptWhenShortcutReleased(
-                                insertionTranscript, target: textInsertionTarget,
+                                insertion.isClipboardExpansion
+                                    ? insertion.text
+                                    : self.transcriptTextForInsertion(insertion.text),
+                                target: textInsertionTarget,
                                 shouldPressEnter: shouldPressEnterAfterPaste,
                                 useOriginalField: useOriginalFieldInsertion
                             )
@@ -3607,10 +3630,10 @@ final class AppState: ObservableObject, @unchecked Sendable {
     /// Delivers using the start-time mode and target; only definite non-insertion permits fallback paste.
     /// Unconfirmed writes leave recovery to Paste Again instead of risking a duplicate.
     private func insertTranscriptWhenShortcutReleased(
-        _ transcript: String, target: AppTextInsertionTarget?, shouldPressEnter: Bool, useOriginalField: Bool
+        _ text: String, target: AppTextInsertionTarget?, shouldPressEnter: Bool, useOriginalField: Bool
     ) {
         guard useOriginalField else {
-            let pendingRestore = writeTranscriptToPasteboard(transcript)
+            let pendingRestore = writeTextToPasteboard(text)
             pasteAtCursorWhenShortcutReleased {
                 if shouldPressEnter {
                     self.pressEnterAfterPaste { self.restoreClipboardIfNeeded(pendingRestore) }
@@ -3635,7 +3658,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 let pasted: Bool
                 if !target.allowsTextCapture, target.isSupportedTextControl {
                     if target.identifier == self.textInsertionTargetID, target.isFocused {
-                        pendingRestore = self.writeTranscriptToPasteboard(transcript)
+                        pendingRestore = self.writeTextToPasteboard(text)
                         pasted = target.identifier == self.textInsertionTargetID && target.isFocused
                         if pasted { self.pasteAtCursor(processIdentifier: target.processIdentifier) }
                     } else {
@@ -3645,7 +3668,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                     pasted = target.pasteIfUnchanged(
                         restoringSelection: false,
                         isCurrent: { target.identifier == self.textInsertionTargetID },
-                        preparePaste: { pendingRestore = self.writeTranscriptToPasteboard(transcript) },
+                        preparePaste: { pendingRestore = self.writeTextToPasteboard(text) },
                         paste: { self.pasteAtCursor(processIdentifier: target.processIdentifier) }
                     )
                 }
@@ -3665,14 +3688,14 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 return
             }
             target.insert(
-                self.transcriptTextForInsertion(transcript),
+                text,
                 isCurrent: { target.identifier == self.textInsertionTargetID }
             ) { insertionResult in
                 guard target.identifier == self.textInsertionTargetID else { return }
                 switch insertionResult {
                 case .inserted:
                     if !self.preserveClipboard || self.keepDictationInClipboardHistory {
-                        let pendingRestore = self.writeTranscriptToPasteboard(transcript)
+                        let pendingRestore = self.writeTextToPasteboard(text)
                         self.restoreClipboardIfNeeded(pendingRestore)
                     }
                     finish("Inserted in original field")
@@ -3683,7 +3706,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         target.pasteIfUnchanged(
                             restoringSelection: true,
                             isCurrent: { target.identifier == self.textInsertionTargetID },
-                            preparePaste: { pendingRestore = self.writeTranscriptToPasteboard(transcript) },
+                            preparePaste: { pendingRestore = self.writeTextToPasteboard(text) },
                             paste: { self.pasteAtCursor(processIdentifier: target.processIdentifier) }
                         )
                     }) { pasted in
@@ -3896,23 +3919,19 @@ final class AppState: ObservableObject, @unchecked Sendable {
         return transcript + " "
     }
 
-    /// Writes the final transcript to the system pasteboard.
-    /// Also handles appending necessary trailing spaces, declaring transient
-    /// types for clipboard managers, and saving the clipboard state for later restoration.
-    /// - Parameter transcript: The text to be pasted.
+    /// Writes the final text to the system pasteboard exactly as given.
+    /// Also handles declaring transient types for clipboard managers, and
+    /// saving the clipboard state for later restoration.
+    /// - Parameter text: The text to be pasted, with any dictation spacing already added.
     /// - Returns: A `PendingClipboardRestore` object if clipboard preservation is enabled, otherwise nil.
-    private func writeTranscriptToPasteboard(_ transcript: String) -> PendingClipboardRestore? {
+    private func writeTextToPasteboard(_ text: String) -> PendingClipboardRestore? {
         let pasteboard = NSPasteboard.general
         let snapshot = preserveClipboard ? PreservedPasteboardSnapshot(pasteboard: pasteboard) : nil
-
-        // Append a space when ending with sentence-ending punctuation so the
-        // next dictation does not jam against the prior period.
-        let textToWrite = transcriptTextForInsertion(transcript)
 
         if keepDictationInClipboardHistory {
             // Plain write so clipboard managers record the dictation in history.
             pasteboard.clearContents()
-            pasteboard.setString(textToWrite, forType: .string)
+            pasteboard.setString(text, forType: .string)
         } else {
             // Declare standard transient types alongside .string so well-behaved
             // clipboard managers (Maccy, Raycast, Paste, Clipy, Flycut, etc.) skip
@@ -3933,7 +3952,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 legacyTransientType
             ], owner: nil)
 
-            pasteboard.setString(textToWrite, forType: .string)
+            pasteboard.setString(text, forType: .string)
 
             // Populate empty values for the marker types — some clipboard managers
             // check the data presence rather than just the declared type.
@@ -3947,7 +3966,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
         return PendingClipboardRestore(
             snapshot: snapshot,
             expectedChangeCount: pasteboard.changeCount,
-            writtenTranscript: textToWrite
+            writtenTranscript: text
         )
     }
 

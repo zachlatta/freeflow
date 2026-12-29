@@ -24,11 +24,24 @@ enum VoiceMacroTemplate {
         )
     }
 
+    /// Macro text ready to insert, and whether it came from the clipboard.
+    struct Insertion: Equatable {
+        let text: String
+        /// Copied text is inserted exactly as it is, without dictation spacing.
+        let isClipboardExpansion: Bool
+
+        var isEmptyClipboardExpansion: Bool { isClipboardExpansion && text.isEmpty }
+    }
+
     /// Expands the macro for insertion. Clipboard text keeps its own leading
-    /// and trailing whitespace (indented code, trailing newlines). A result that
-    /// is only whitespace is returned as "", so the caller inserts nothing.
-    static func expandForInsertion(_ payload: String, clipboardText: () -> String?) -> String {
+    /// and trailing whitespace (indented code, trailing newlines). An expansion
+    /// that is only whitespace becomes "", so the caller inserts nothing.
+    static func insertion(for payload: String, clipboardText: () -> String?) -> Insertion {
+        guard containsClipboardPlaceholder(payload) else {
+            return Insertion(text: payload, isClipboardExpansion: false)
+        }
         let expanded = expand(payload, clipboardText: clipboardText)
-        return expanded.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : expanded
+        let isBlank = expanded.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return Insertion(text: isBlank ? "" : expanded, isClipboardExpansion: true)
     }
 }
