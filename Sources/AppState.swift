@@ -2277,8 +2277,9 @@ final class AppState: ObservableObject, @unchecked Sendable {
         let isAccessibilityTrusted = AXIsProcessTrusted()
         hasAccessibility = isAccessibilityTrusted
         guard isAccessibilityTrusted else {
-            errorMessage = "Accessibility permission required. Grant access in System Settings > Privacy & Security > Accessibility."
-            statusText = "No Accessibility"
+            let permission = AccessibilityPermissionText.current
+            errorMessage = "\(permission.shortName) required. \(permission.instructions(appName: AppName.displayName))"
+            statusText = "No \(permission.shortName)"
             activeRecordingTriggerMode = nil
             shortcutCleanupSession.reset()
             activeTextInsertionTarget = nil
@@ -2660,8 +2661,9 @@ final class AppState: ObservableObject, @unchecked Sendable {
 
     func showAccessibilityAlert() {
         let alert = NSAlert()
-        alert.messageText = "Accessibility Permission Required"
-        alert.informativeText = "\(AppName.displayName) cannot type transcriptions without Accessibility access.\n\nGo to System Settings > Privacy & Security > Accessibility and enable \(AppName.displayName)."
+        let permission = AccessibilityPermissionText.current
+        alert.messageText = "\(permission.shortName) Required"
+        alert.informativeText = "\(AppName.displayName) cannot type transcriptions without this permission.\n\n\(permission.instructions(appName: AppName.displayName))"
         alert.alertStyle = .critical
         alert.addButton(withTitle: "Open System Settings")
         alert.addButton(withTitle: "Dismiss")

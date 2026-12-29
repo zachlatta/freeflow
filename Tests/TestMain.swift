@@ -19,6 +19,7 @@ struct FreeFlowTests {
         OriginalFieldInsertionPreferenceTests.run()
         ShortcutCoreTests.run()
         SemanticVersionTests.run()
+        AccessibilityPermissionTextTests.run()
         LLMCooldownManagerTests.run()
         PostProcessingServiceTests.run()
         RealtimeFinalizationAwaiterTests.run()

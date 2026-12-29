@@ -16,6 +16,7 @@ TEST_CONTEXT_HARNESS = $(BUILD_DIR)/ContextCaptureHarness.swift
 TEST_DISPATCH_HARNESS = $(BUILD_DIR)/AppTextInsertionDispatchHarness.swift
 TEST_PRODUCTION_SOURCES = \
 	Sources/APIConfigurationDraft.swift \
+	Sources/AccessibilityPermissionText.swift \
 	Sources/AppContextService.swift \
 	Sources/AppName.swift \
 	Sources/KeychainStorage.swift \

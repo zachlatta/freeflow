@@ -548,11 +548,11 @@ struct SetupView: View {
                 .font(.system(size: 60))
                 .foregroundStyle(.blue)
 
-            Text("Accessibility Access")
+            Text(AccessibilityPermissionText.current.pageName)
                 .font(.title)
                 .fontWeight(.bold)
 
-            Text("\(AppName.displayName) needs Accessibility access to paste transcribed text into your apps.")
+            Text("\(AppName.displayName) needs this permission to paste transcribed text into your apps.")
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -561,7 +561,7 @@ struct SetupView: View {
                 Image(systemName: "hand.raised.fill")
                     .frame(width: 24)
                     .foregroundStyle(.blue)
-                Text("Accessibility")
+                Text(AccessibilityPermissionText.current.shortName)
                 Spacer()
                 if accessibilityGranted {
                     Image(systemName: "checkmark.circle.fill")
@@ -578,6 +578,14 @@ struct SetupView: View {
             .background(Color(nsColor: .controlBackgroundColor))
             .cornerRadius(8)
 
+            if !accessibilityGranted,
+               let steps = AccessibilityPermissionText.current.listSteps(appName: AppName.displayName) {
+                Text(steps)
+                    .multilineTextAlignment(.center)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .onAppear {
             startAccessibilityPolling()
