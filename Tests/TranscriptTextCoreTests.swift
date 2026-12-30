@@ -17,6 +17,7 @@ enum TranscriptTextCoreTests {
         testModeSpecificSanitization()
         testEmptyCleanupIsDistrustedForSubstantiveSpeech()
         testInstructionExecutionGuard()
+        testDroppedPassageGuard()
         testPromptEchoGuard()
     }
 
@@ -348,6 +349,47 @@ enum TranscriptTextCoreTests {
                 outputLanguage: "Italian"
             ),
             "Explicit translation output should bypass the instruction guard"
+        )
+    }
+
+    private static func testDroppedPassageGuard() {
+        let opening = "The invented greenhouse needs seventeen copper lanterns before winter, and the gardeners promised to polish every window, repair the wooden benches, and label each seedling by hand."
+        let middle = "Meanwhile the imaginary orchestra rehearses inside an abandoned lighthouse, where violins echo against damp stone, trumpets frighten sleepy gulls, and nobody remembers which melody comes first."
+        let closing = "Please describe how that could work and list anything we would have to change."
+        let full = [opening, middle, closing].joined(separator: " ")
+        for partial in [closing, middle + " " + closing, opening + " " + closing] {
+            TestSupport.expect(
+                TranscriptOutputSanitizer.dropsSpokenPassage(rawTranscript: full, cleanedTranscript: partial),
+                "A lost opening or middle passage must be rejected: \(partial)"
+            )
+        }
+
+        let faithful: [(raw: String, cleaned: String)] = [
+            (full.lowercased(), full),
+            // Every three-word sequence is broken by filler, but the words survive.
+            ("so um the uh garden um needs uh seven um copper uh lanterns um before uh winter um and uh fresh um paint uh for um the uh fence",
+             "The garden needs seven copper lanterns before winter and fresh paint for the fence."),
+            ("Let's meet Thursday at the harbor cafe around noon, no actually " + closing, closing),
+            // A repeated passage only has to appear once.
+            (opening + " " + opening, opening),
+            ("Um, uh.", "")
+        ]
+        for sample in faithful {
+            TestSupport.expect(
+                !TranscriptOutputSanitizer.dropsSpokenPassage(
+                    rawTranscript: sample.raw, cleanedTranscript: sample.cleaned
+                ),
+                "Ordinary cleanup must be accepted: \(sample.raw)"
+            )
+        }
+
+        let japaneseOpening = "架空の温室には冬が来る前に銅のランタンが十七個必要で、庭師たちは窓を磨き、木の椅子を直し、苗に名札を付けると約束しました。"
+        let japaneseClosing = "この計画を説明してください。"
+        TestSupport.expect(
+            TranscriptOutputSanitizer.dropsSpokenPassage(
+                rawTranscript: japaneseOpening + japaneseClosing, cleanedTranscript: japaneseClosing
+            ),
+            "Languages written without spaces must be covered"
         )
     }
 

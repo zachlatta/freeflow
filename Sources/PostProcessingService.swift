@@ -10,6 +10,7 @@ enum PostProcessingError: LocalizedError {
     case emptyOutput
     case requestTimedOut(TimeInterval)
     case suspectedInstructionExecution
+    case droppedSpokenPassage
 
     var errorDescription: String? {
         switch self {
@@ -27,6 +28,8 @@ enum PostProcessingError: LocalizedError {
             "Post-processing timed out after \(Int(seconds))s"
         case .suspectedInstructionExecution:
             "Post-processing output looked like it answered the transcript instead of cleaning it"
+        case .droppedSpokenPassage:
+            "Post-processing output was missing a long passage of the transcript"
         }
     }
 
@@ -389,6 +392,10 @@ Behavior:
                 shouldFallback = true
             case .suspectedInstructionExecution:
                 shouldFallback = true
+            case .droppedSpokenPassage:
+                // If the other model also drops speech, the error reaches the caller, which
+                // inserts the raw transcript and records the cleanup as failed.
+                shouldFallback = true
             default:
                 shouldFallback = false
             }
@@ -666,6 +673,17 @@ Model: \(model)
             outputLanguage: outputLanguage
         ) {
             throw PostProcessingError.suspectedInstructionExecution
+        }
+        // Translations share few words with the transcript, and custom prompts may condense
+        // on purpose, so only the default same-language cleanup is held to this.
+        let preservesWording = [customSystemPrompt, outputLanguage].allSatisfy {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        if preservesWording && TranscriptOutputSanitizer.dropsSpokenPassage(
+            rawTranscript: transcript,
+            cleanedTranscript: sanitizedTranscript
+        ) {
+            throw PostProcessingError.droppedSpokenPassage
         }
         return PostProcessingResult(
             transcript: sanitizedTranscript,

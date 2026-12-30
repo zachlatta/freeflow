@@ -239,6 +239,56 @@ enum TranscriptOutputSanitizer {
         rawTranscript.filter { $0.isLetter || $0.isNumber }.count >= minimumCharactersToDistrustEmptyCleanup
     }
 
+    // Cleanup deletes filler and short self-corrections, never whole passages. Models can
+    // still return only the last part of a long dictation, which would silently lose the rest.
+    static let minimumWordsInDroppedPassage = 20
+
+    /// True when a long run of consecutive spoken words is missing from the cleaned text.
+    /// A word counts as kept when any three-word sequence containing it survives, so the
+    /// check does not depend on where the passage was. Only meaningful for same-language
+    /// cleanup that is expected to preserve wording.
+    static func dropsSpokenPassage(rawTranscript: String, cleanedTranscript: String) -> Bool {
+        let raw = spokenWords(in: rawTranscript)
+        guard raw.count >= minimumWordsInDroppedPassage else { return false }
+        let cleaned = spokenWords(in: cleanedTranscript)
+        let cleanedWords = Set(cleaned)
+
+        let width = 3
+        func sequences(_ words: [String]) -> [[String]] {
+            guard words.count >= width else { return [] }
+            return (0...(words.count - width)).map { Array(words[$0..<($0 + width)]) }
+        }
+        let cleanedSequences = Set(sequences(cleaned))
+        var isKept = [Bool](repeating: false, count: raw.count)
+        for (start, sequence) in sequences(raw).enumerated() where cleanedSequences.contains(sequence) {
+            for index in start..<(start + width) { isKept[index] = true }
+        }
+
+        // Heavy filler removal or respelling can break up every sequence while the words
+        // themselves survive, so most of the run's distinct words must be gone as well.
+        return isKept.indices.split(whereSeparator: { isKept[$0] }).contains { run in
+            guard run.count >= minimumWordsInDroppedPassage else { return false }
+            let words = Set(run.map { raw[$0] })
+            return words.subtracting(cleanedWords).count * 2 >= words.count
+        }
+    }
+
+    /// Case- and diacritic-insensitive words. Uses the system word breaker so languages
+    /// written without spaces are split as well.
+    private static func spokenWords(in text: String) -> [String] {
+        let folded = text
+            .folding(
+                options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive],
+                locale: Locale(identifier: "en_US_POSIX")
+            )
+            .replacingOccurrences(of: "\u{2019}", with: "'")
+        var words: [String] = []
+        folded.enumerateSubstrings(in: folded.startIndex..., options: .byWords) { word, _, _, _ in
+            if let word { words.append(word) }
+        }
+        return words
+    }
+
     static func commandModeTranscript(_ value: String) -> String {
         value.trimmingCharacters(in: .whitespacesAndNewlines)
     }

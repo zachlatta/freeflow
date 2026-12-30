@@ -14,6 +14,9 @@ enum PostProcessingServiceTests {
         testEmptySentinelForSubstantiveSpeechFallsBack()
         testEmptySentinelFromBothModelsKeepsRawTranscript()
         testEmptySentinelForShortSpeechIsTrusted()
+        testDroppedPassageFallsBack()
+        testDroppedPassageFromBothModelsKeepsRawTranscript()
+        testCustomPromptAndTranslationMayShortenText()
     }
 
     private static let directive = "The dictation is primarily in Russian"
@@ -234,6 +237,34 @@ enum PostProcessingServiceTests {
         TestSupport.expectEqual(run.requests.map(\.model), ["synthetic-primary"])
     }
 
+    private static let closingPassage = "Please describe how that could work."
+    private static let multiPassageTranscript = "The invented greenhouse needs seventeen copper lanterns before winter, and the gardeners promised to polish every window, repair the wooden benches, and label each seedling by hand. " + closingPassage
+
+    private static func testDroppedPassageFallsBack() {
+        let run = runCleanup(transcript: multiPassageTranscript) { model in
+            model == "synthetic-primary" ? closingPassage : multiPassageTranscript
+        }
+        TestSupport.expectEqual(run.result?.transcript, multiPassageTranscript)
+        TestSupport.expectEqual(run.requests.map(\.model), ["synthetic-primary", "synthetic-fallback"])
+    }
+
+    private static func testDroppedPassageFromBothModelsKeepsRawTranscript() {
+        // A thrown error makes the caller insert the raw transcript.
+        let run = runCleanup(transcript: multiPassageTranscript) { _ in closingPassage }
+        TestSupport.expect(run.result == nil, "Cleanup must fail instead of losing a spoken passage")
+        TestSupport.expectEqual(run.requests.map(\.model), ["synthetic-primary", "synthetic-fallback"])
+    }
+
+    private static func testCustomPromptAndTranslationMayShortenText() {
+        for (prompt, language) in [("Summarize the dictation.", ""), ("", "German")] {
+            let run = runCleanup(
+                transcript: multiPassageTranscript, customSystemPrompt: prompt, outputLanguage: language
+            ) { _ in "Synthetic short result." }
+            TestSupport.expectEqual(run.result?.transcript, "Synthetic short result.")
+            TestSupport.expectEqual(run.requests.map(\.model), ["synthetic-primary"])
+        }
+    }
+
     // MARK: - Request capture
 
     private struct CapturedRequest {
@@ -339,6 +370,8 @@ enum PostProcessingServiceTests {
 
     private static func runCleanup(
         transcript: String,
+        customSystemPrompt: String = "",
+        outputLanguage: String = "",
         reply: @escaping @Sendable (String) -> String
     ) -> ProcessingRun {
         let recorder = RequestRecorder()
@@ -347,7 +380,9 @@ enum PostProcessingServiceTests {
             try await service.postProcess(
                 transcript: transcript,
                 context: makeContext(),
-                customVocabulary: ""
+                customVocabulary: "",
+                customSystemPrompt: customSystemPrompt,
+                outputLanguage: outputLanguage
             )
         }
         return ProcessingRun(result: result, requests: recorder.captured)
