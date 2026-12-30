@@ -89,6 +89,8 @@ final class PipelineHistoryStore {
 
     enum RetryResult: Equatable {
         case noText
+        /// A voice macro needed clipboard text and there was none, so nothing was saved.
+        case emptyClipboard
         case removed
         case saved(String)
     }

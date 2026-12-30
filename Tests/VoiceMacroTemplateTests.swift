@@ -9,7 +9,22 @@ enum VoiceMacroTemplateTests {
         testClipboardTextIsInsertedLiterally()
         testInsertionPreservesClipboardWhitespace()
         testInsertionOfClipboardOnlyMacroWithNoTextIsEmpty()
+        testInsertionWithTextAroundAnEmptyClipboardIsEmpty()
         testMacroWithoutPlaceholderIsNotAClipboardExpansion()
+    }
+
+    private static func testInsertionWithTextAroundAnEmptyClipboardIsEmpty() {
+        // Half a prompt with nothing to act on must not be pasted or submitted.
+        for clipboard in [nil, "", " \n\t"] as [String?] {
+            var clipboardReads = 0
+            let insertion = VoiceMacroTemplate.insertion(for: "Please debug: {{clipboard}} Thanks.") {
+                clipboardReads += 1
+                return clipboard
+            }
+            TestSupport.expectEqual(insertion.text, "")
+            TestSupport.expectEqual(insertion.isEmptyClipboardExpansion, true)
+            TestSupport.expectEqual(clipboardReads, 1)
+        }
     }
 
     private static func testInsertionPreservesClipboardWhitespace() {

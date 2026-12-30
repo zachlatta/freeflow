@@ -34,14 +34,16 @@ enum VoiceMacroTemplate {
     }
 
     /// Expands the macro for insertion. Clipboard text keeps its own leading
-    /// and trailing whitespace (indented code, trailing newlines). An expansion
-    /// that is only whitespace becomes "", so the caller inserts nothing.
+    /// and trailing whitespace (indented code, trailing newlines). Without
+    /// clipboard text the whole macro becomes "", so the caller inserts nothing.
     static func insertion(for payload: String, clipboardText: () -> String?) -> Insertion {
         guard containsClipboardPlaceholder(payload) else {
             return Insertion(text: payload, isClipboardExpansion: false)
         }
-        let expanded = expand(payload, clipboardText: clipboardText)
-        let isBlank = expanded.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        return Insertion(text: isBlank ? "" : expanded, isClipboardExpansion: true)
+        guard let copied = clipboardText(),
+              !copied.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return Insertion(text: "", isClipboardExpansion: true)
+        }
+        return Insertion(text: expand(payload) { copied }, isClipboardExpansion: true)
     }
 }

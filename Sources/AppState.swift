@@ -1438,14 +1438,20 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         contextBundleIdentifier: item.contextBundleIdentifier,
                         contextWindowTitle: item.contextWindowTitle
                     )
+                    // Read the clipboard on the main actor, before it is overwritten below.
+                    let insertion = Self.insertion(
+                        for: finalTranscript.trimmingCharacters(in: .whitespacesAndNewlines),
+                        outcome: result.outcome
+                    )
                     PipelineHistoryRetry.finish(
-                        commit: { try pipelineHistoryStore.commitRetry(updatedItem) },
+                        commit: {
+                            // Leave the run failed, so it can be retried once there is text to paste.
+                            if insertion.isEmptyClipboardExpansion { return .emptyClipboard }
+                            return try pipelineHistoryStore.commitRetry(updatedItem)
+                        },
                         errorMessage: &errorMessage
-                    ) { text in
+                    ) { _ in
                         pipelineHistory = pipelineHistoryStore.loadAllHistory()
-                        // Read the clipboard on the main actor, before it is overwritten below.
-                        let insertion = Self.insertion(for: text, outcome: result.outcome)
-                        guard !insertion.text.isEmpty else { return }
                         setLastTranscript(insertion.text, isLiteral: insertion.isClipboardExpansion)
                         if insertion.isClipboardExpansion {
                             // Copied text may be sensitive, so keep the clipboard-history markers.

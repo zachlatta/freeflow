@@ -36,6 +36,12 @@ enum PipelineHistoryRetryTests {
                 TestSupport.expectEqual(row?.postProcessingStatus, original.postProcessingStatus)
                 TestSupport.expectEqual(row?.audioFileName, original.audioFileName)
             }
+            finish { .emptyClipboard }
+            TestSupport.expectEqual(errorMessage, PipelineHistoryRetry.emptyClipboardMessage)
+            TestSupport.expectEqual(lastTranscript, "Previous")
+            TestSupport.expect(publications.isEmpty, "A macro with no clipboard text must not publish")
+            TestSupport.expectEqual(store.loadAllHistory().first?.postProcessingStatus, original.postProcessingStatus)
+
             finish { try store.commitRetry(item("Synthetic result")) }
             TestSupport.expect(errorMessage == nil, "Successful recovery must clear the retry error")
             TestSupport.expectEqual(lastTranscript, "Synthetic result")
