@@ -12,6 +12,7 @@ lines = source.lines
 
 method_names = %w[
   prepareForegroundApplicationForInsertion
+  copyLastTranscriptToPasteboard
   insertTranscriptWhenShortcutReleased
   performAtTarget
   sameAccessibilityElement
