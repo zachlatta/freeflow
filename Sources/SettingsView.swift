@@ -1523,13 +1523,20 @@ struct GeneralSettingsView: View {
             )
 
             permissionRow(
-                title: "Accessibility",
+                title: AccessibilityPermissionText.current.pageName,
                 icon: "hand.raised.fill",
                 granted: appState.hasAccessibility,
                 action: {
                     appState.openAccessibilitySettings()
                 }
             )
+            if !appState.hasAccessibility,
+               let steps = AccessibilityPermissionText.current.listSteps(appName: AppName.displayName) {
+                Text(steps)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
 
             permissionRow(
                 title: "Screen Recording",

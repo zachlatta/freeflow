@@ -78,7 +78,7 @@ struct MenuBarView: View {
                 Button {
                     appState.showAccessibilityAlert()
                 } label: {
-                    Label("Accessibility Required", systemImage: "exclamationmark.triangle.fill")
+                    Label("\(AccessibilityPermissionText.current.shortName) Required", systemImage: "exclamationmark.triangle.fill")
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(.white)
